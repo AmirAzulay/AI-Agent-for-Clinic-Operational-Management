@@ -184,8 +184,8 @@ Overview.
 
 | Call | Who | What it does |
 |---|---|---|
-| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","speed","trafficMultiplier","startClock","minutesPerTick","maxTicks","autoTick"}` |
-| `PUT /api/simulation/speed` | manager | `{"speed": 1–10}`: simulated minutes per real minute, from the next tick |
+| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","speed","trafficMultiplier","startClock","warmUp","minutesPerTick","maxTicks","autoTick"}` |
+| `PUT /api/simulation/speed` | manager | `{"speed": 1–60}`: simulated minutes per real minute, from the next tick |
 | `PUT /api/simulation/traffic` | manager | `{"multiplier": 1–6}`: change the running run's traffic from the next tick |
 | `POST /api/simulation/mass-casualty` | manager | Start a mass-casualty event now, in any scenario |
 | `POST /api/simulation/stop` | manager | Stop the running simulation |
@@ -196,9 +196,11 @@ Overview.
 | `GET /api/clinic/activity?minutes=60` | any staff | Patient flow: arrivals, treatment starts, treated and walkouts per department, plus the latest events |
 
 **Speed** is how fast the simulated clock runs: 1× is real time (a simulated minute takes a real
-minute) and 10× is ten simulated minutes per real minute. The clock starts at the real time of day
+minute) and 60× is an hour per real minute (1, 2, 5, 10, 20, 30, 60). The clock starts at the real time of day
 in Israel, so a regular day at 1× runs alongside the real one; `startClock` (`"08:00"`) starts it
-elsewhere. Speed can be changed while the run goes.
+elsewhere. Speed can be changed while the run goes. A run first plays the two simulated hours
+before its start at once (`warmUp`, default on), so it opens on a clinic in mid-day rather than an
+empty one.
 
 **Traffic** is a multiplier from 1× (a regular day) to 6×, set at start and changeable while the
 run goes (it replaces the old fixed `RUSH` scenario). **Scenarios** shape the traffic and the
@@ -207,7 +209,7 @@ starting conditions:
 | Scenario | What changes |
 |---|---|
 | `NORMAL` | A regular day at Rambam's rates |
-| `WAR` | Adults −13.5 %, children −19.5 %, more urgent cases, 1–2 mass-casualty events a day |
+| `WAR` | Adults −13.5 %, children −19.5 %, more urgent cases; opens with a mass-casualty event 10–30 minutes in, then 1–2 more a day |
 | `COVID` | Adults −18.5 %, Orthopedics −30 %, children −45 %; one doctor per department in isolation, treatments 30 % longer |
 | `STAFF_SHORTAGE` | One doctor per department off |
 | `MEDICATION_SHORTAGE` | Stock starts just above threshold |
@@ -217,7 +219,7 @@ A **mass-casualty event** ramps up over 15 minutes, holds for 60–120 (90 when 
 and eases off over 45; at its height Emergency gets 6×, Orthopedics 4×, General Medicine 2× and
 Pediatrics 1.5× its regular arrivals, 60 % of them urgent. The traffic bar does not scale it.
 A fixed `seed` reproduces a run exactly, War's mass-casualty times included. One tick is one simulated minute. A simulated day takes 24 hours at 1× and
-2 h 24 min at 10×; the run stops by itself at its end. See PLAN.md §3.7 for the model.
+24 minutes at 60×; the run stops by itself at its end. See PLAN.md §3.7 for the model.
 
 ### Simulation data
 

@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type SimulationStatus } from './api'
 
 export const MAX_TRAFFIC = 6
-export const MAX_SPEED = 10
+/** Traffic levels the slider offers, in half steps. */
+const TRAFFIC_LEVELS = Array.from({ length: (MAX_TRAFFIC - 1) * 2 + 1 }, (_, i) => 1 + i / 2)
+/** Speeds the slider offers: 1 is real time. */
+export const SPEEDS = [1, 2, 5, 10, 20, 30, 60]
 const REGULAR_DAY = 373
 
 export interface StartValues { traffic: number; speed: number }
@@ -26,14 +29,13 @@ export function describeTraffic(traffic: number) {
  * A slider for a run setting. While a run goes it shows the run's value and sends a change shortly
  * after the slider stops moving; before a run it edits the value the next run starts with.
  */
-function Setting({ label, liveValue, startValue, onStartValue, min, max, step, describe, disabled, commit, compact }: {
+function Setting({ label, liveValue, startValue, onStartValue, values, describe, disabled, commit, compact }: {
   label: string
+  /** The values the slider steps through, in order. */
+  values: number[]
   liveValue: number | null
   startValue: number
   onStartValue: (v: number) => void
-  min: number
-  max: number
-  step: number
   describe: (v: number) => string
   disabled: boolean
   commit: (v: number) => Promise<void>
@@ -67,14 +69,15 @@ function Setting({ label, liveValue, startValue, onStartValue, min, max, step, d
     }, 350)
   }
 
-  const marks = Array.from({ length: max - min + 1 }, (_, i) => min + i)
+  // The slider moves over positions; each position is one of the values.
+  const nearest = (v: number) => values.reduce((best, x, i) => Math.abs(x - v) < Math.abs(values[best] - v) ? i : best, 0)
   return (
     <label className={`setting ${compact ? 'compact' : ''}`}>
       <span><span className="setting-label">{label}</span> <strong className="setting-value">{formatX(value)}</strong>{' '}
         <span className="muted small">{describe(value)}</span></span>
-      <input type="range" min={min} max={max} step={step} value={value} disabled={disabled}
-             onChange={(e) => move(Number(e.target.value))} aria-label={label} />
-      {!compact && <span className="setting-scale muted small">{marks.map((m) => <span key={m}>{m}×</span>)}</span>}
+      <input type="range" min={0} max={values.length - 1} step={1} value={nearest(value)} disabled={disabled}
+             onChange={(e) => move(values[Number(e.target.value)])} aria-label={label} />
+      {!compact && <span className="setting-scale muted small">{values.map((m) => <span key={m}>{Number.isInteger(m) ? formatX(m) : ""}</span>)}</span>}
     </label>
   )
 }
@@ -106,12 +109,12 @@ export default function RunControls({ token, status, isManager, start, onStart, 
 
   return (
     <div className={`run-controls ${compact ? 'compact' : ''}`}>
-      <Setting label="Speed" min={1} max={MAX_SPEED} step={1} compact={compact}
+      <Setting label="Speed" values={SPEEDS} compact={compact}
                liveValue={running ? status?.speed ?? 1 : null}
                startValue={start.speed} onStartValue={(speed) => onStart({ ...start, speed })}
                describe={describeSpeed} disabled={!isManager}
                commit={(v) => send(() => api.setSpeed(token, v))} />
-      <Setting label="Traffic" min={1} max={MAX_TRAFFIC} step={0.5} compact={compact}
+      <Setting label="Traffic" values={TRAFFIC_LEVELS} compact={compact}
                liveValue={running ? status?.trafficMultiplier ?? 1 : null}
                startValue={start.traffic} onStartValue={(traffic) => onStart({ ...start, traffic })}
                describe={describeTraffic} disabled={!isManager}

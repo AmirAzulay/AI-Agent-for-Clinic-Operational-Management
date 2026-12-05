@@ -70,7 +70,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
 
         SimulationController.SimulationStatus status = rest.exchange("/api/simulation/status", HttpMethod.GET,
                 staff(), SimulationController.SimulationStatus.class).getBody();
-        assertThat(status.tick()).isEqualTo(90);
+        assertThat(status.tick()).as("120 warm-up ticks, then 90").isEqualTo(210);
         assertThat(status.simClock()).isEqualTo("09:30");
 
         ResponseEntity<SimulationController.SimulationStatus> stopped = rest.exchange("/api/simulation/stop",
@@ -136,11 +136,13 @@ class SimulationApiTest extends PostgresIntegrationTest {
         assertThat(Math.abs(java.time.Duration.between(simClock, realNow.withSecond(0).withNano(0)).toMinutes()) % (24 * 60 - 1))
                 .as("simulated clock vs the real time in Israel").isLessThanOrEqualTo(1);
         assertThat(started.speed()).isEqualTo(1.0);
+        assertThat(started.tick()).as("two simulated hours played before the start").isEqualTo(120);
+        assertThat(jdbc.queryForObject("select count(*) from patients", Integer.class)).as("patients already there").isPositive();
 
         SimulationController.SimulationStatus faster = rest.exchange("/api/simulation/speed", HttpMethod.PUT,
                 manager(Map.of("speed", 6)), SimulationController.SimulationStatus.class).getBody();
         assertThat(faster.speed()).isEqualTo(6.0);
-        assertThat(rest.exchange("/api/simulation/speed", HttpMethod.PUT, manager(Map.of("speed", 11)), String.class)
+        assertThat(rest.exchange("/api/simulation/speed", HttpMethod.PUT, manager(Map.of("speed", 61)), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(rest.exchange("/api/simulation/speed", HttpMethod.PUT,
                 as("staff@clinic.local", "staff123", Map.of("speed", 2)), String.class).getStatusCode())

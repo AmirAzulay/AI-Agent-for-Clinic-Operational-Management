@@ -27,8 +27,8 @@ public final class ClinicModel {
     /** Time zone of the simulated clock: the clinic is in Israel. */
     public static final ZoneId ZONE = ZoneId.of("Asia/Jerusalem");
 
-    /** Highest simulation speed: 10 simulated minutes per real minute. 1 is real time. */
-    public static final double MAX_SPEED = 10.0;
+    /** Highest simulation speed: 60 simulated minutes per real minute. 1 is real time. */
+    public static final double MAX_SPEED = 60.0;
 
     /**
      * Arrivals on a regular day (traffic 1×), by department name. Based on Rambam Health Care

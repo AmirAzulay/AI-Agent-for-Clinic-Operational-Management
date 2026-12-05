@@ -48,9 +48,9 @@ public class SimulationController {
     @Operation(summary = "Reset the clinic and start a run (clinic manager). Every field is optional")
     public SimulationStatus start(@Valid @RequestBody(required = false) StartSimulationRequest request) {
         StartSimulationRequest r = request != null ? request
-                : new StartSimulationRequest(null, null, null, null, null, null, null, null, null);
+                : new StartSimulationRequest(null, null, null, null, null, null, null, null, null, null);
         engine.start(new SimulationEngine.StartRequest(r.scenario(), r.seed(), r.tickIntervalSeconds(),
-                r.minutesPerTick(), r.maxTicks(), r.autoTick(), r.trafficMultiplier(), r.speed(), r.startClock()));
+                r.minutesPerTick(), r.maxTicks(), r.autoTick(), r.trafficMultiplier(), r.speed(), r.startClock(), r.warmUp()));
         return status();
     }
 
@@ -79,7 +79,7 @@ public class SimulationController {
 
     @PutMapping("/speed")
     @PreAuthorize("hasRole('CLINIC_MANAGER')")
-    @Operation(summary = "Change how fast the simulated clock runs, 1 (real time) to 10 (clinic manager)")
+    @Operation(summary = "Change how fast the simulated clock runs, 1 (real time) to 60 (clinic manager)")
     public SimulationStatus speed(@Valid @RequestBody SpeedRequest request) {
         engine.setSpeed(request.speed());
         return status();
@@ -111,12 +111,14 @@ public class SimulationController {
             @Min(1) @Max(10080) Integer maxTicks,
             Boolean autoTick,
             @DecimalMin("1.0") @DecimalMax("6.0") Double trafficMultiplier,
-            @DecimalMin("1.0") @DecimalMax("10.0") Double speed,
+            @DecimalMin("1.0") @DecimalMax("60.0") Double speed,
             @Schema(type = "string", example = "08:00", description = "Simulated start time; default the real time now")
-            LocalTime startClock) {
+            LocalTime startClock,
+            @Schema(description = "Play the two simulated hours before the start at once, so the clinic is not empty (default true)")
+            Boolean warmUp) {
     }
 
-    public record SpeedRequest(@NotNull @DecimalMin("1.0") @DecimalMax("10.0") Double speed) {
+    public record SpeedRequest(@NotNull @DecimalMin("1.0") @DecimalMax("60.0") Double speed) {
     }
 
     public record TrafficRequest(@NotNull @DecimalMin("1.0") @DecimalMax("6.0") Double multiplier) {
@@ -149,7 +151,9 @@ public class SimulationController {
                 null, false, false, null, null, 0, null, null, null, 0, null, null, null, null, null, null, null, null);
 
         static SimulationStatus of(SimulationRun run, boolean autoTick, SimulationEngine.LiveConditions live) {
-            int day = (int) ChronoUnit.DAYS.between(run.getSimStartedAt().atZone(ClinicModel.ZONE).toLocalDate(),
+            // Day 1 is the day the run became visible, after its warm-up.
+            Instant visibleStart = run.getSimStartedAt().plus(Duration.ofMinutes(SimulationEngine.WARM_UP_MINUTES));
+            int day = (int) ChronoUnit.DAYS.between(visibleStart.atZone(ClinicModel.ZONE).toLocalDate(),
                     run.getSimNow().atZone(ClinicModel.ZONE).toLocalDate()) + 1;
             MassCasualtyStatus event = live == null || live.massCasualty() == null ? null : new MassCasualtyStatus(
                     live.massCasualty().manual(), clockAt(run, live.massCasualty().start()), clockAt(run, live.massCasualty().end()));

@@ -28,7 +28,10 @@ class MassCasualtyPlanTest {
 
         MassCasualtyPlan war = MassCasualtyPlan.forRun(SimulationScenario.WAR, 7);
         assertThat(daysWithEvents(war, 7)).isEqualTo(7);
-        assertThat(war.intensity(0)).as("a run starts calm").isZero();
+        assertThat(war.intensity(0)).as("the event comes a few minutes after the start").isZero();
+        MassCasualtyPlan afterWarmUp = MassCasualtyPlan.forRun(SimulationScenario.WAR, 7, 120);
+        assertThat(LongStream.range(0, 120).allMatch(m -> afterWarmUp.intensity(m) == 0)).as("none during the warm-up").isTrue();
+        assertThat(afterWarmUp.activeAt(120 + 45)).as("a war run opens with a mass-casualty event").isPresent();
 
         MassCasualtyPlan again = MassCasualtyPlan.forRun(SimulationScenario.WAR, 7);
         assertThat(LongStream.range(0, 7 * 1440).allMatch(m -> war.intensity(m) == again.intensity(m)))

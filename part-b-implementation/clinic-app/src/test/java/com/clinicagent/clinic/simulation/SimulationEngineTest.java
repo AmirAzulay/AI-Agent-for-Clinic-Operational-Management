@@ -110,7 +110,7 @@ class SimulationEngineTest extends PostgresIntegrationTest {
 
     @Test
     void startingAnotherRunResetsTheClinic() {
-        engine.start(new StartRequest(SimulationScenario.NORMAL, 1L, null, null, null, false, 1.8, null, java.time.LocalTime.of(8, 0)));
+        engine.start(new StartRequest(SimulationScenario.NORMAL, 1L, null, null, null, false, 1.8, null, java.time.LocalTime.of(8, 0), false));
         engine.step(120);
         engine.stop();
         assertThat(count("select count(*) from patients")).isPositive();

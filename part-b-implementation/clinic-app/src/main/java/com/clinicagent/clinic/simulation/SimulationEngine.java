@@ -55,6 +55,16 @@ public class SimulationEngine {
     private int activeMinutesPerTick;
     private Random random;
     private ScheduledFuture<?> scheduled;
+    /** Simulated minutes owed to the run since the last heartbeat, as a fraction of a tick. */
+    private double ticksDue;
+    private Instant lastBeat;
+
+    /** Real time between heartbeats; each one runs the ticks that are due at the current speed. */
+    static final Duration HEARTBEAT = Duration.ofMillis(250);
+    /** Most ticks one heartbeat runs, so a slow database cannot make the run race to catch up. */
+    static final int MAX_TICKS_PER_BEAT = 5;
+    /** Simulated minutes played before the visible start, so a run begins with a clinic in mid-day. */
+    public static final int WARM_UP_MINUTES = 120;
 
     public SimulationEngine(SimulationRunRepository runs, ClinicResetService reset, TickService ticks,
                             TaskScheduler scheduler, TransactionTemplate tx, JdbcTemplate jdbc,
@@ -94,8 +104,11 @@ public class SimulationEngine {
                     : minutesPerTick * 60.0 / properties.tickInterval().toSeconds();
             if (request.speed() != null) checkSpeed(startSpeed);
             int interval = (int) Math.max(1, Math.round(tickInterval(minutesPerTick, startSpeed).toMillis() / 1000.0));
-            Instant simStart = simStart(request.startClock());
-            int maxTicks = request.maxTicks() != null ? request.maxTicks() : properties.maxTicks();
+            boolean warmUp = request.warmUp() == null || request.warmUp();
+            int warmUpTicks = warmUp ? WARM_UP_MINUTES / minutesPerTick : 0;
+            Instant visibleStart = simStart(request.startClock());
+            Instant simStart = visibleStart.minus(Duration.ofMinutes((long) warmUpTicks * minutesPerTick));
+            int maxTicks = (request.maxTicks() != null ? request.maxTicks() : properties.maxTicks()) + warmUpTicks;
             boolean autoTick = request.autoTick() == null || request.autoTick();
             double startTraffic = request.trafficMultiplier() != null ? request.trafficMultiplier() : scenario.defaultTraffic();
             checkTraffic(startTraffic);
@@ -109,16 +122,23 @@ public class SimulationEngine {
             activeScenario = scenario;
             traffic = startTraffic;
             speed = startSpeed;
-            massCasualties = MassCasualtyPlan.forRun(scenario, seed);
+            massCasualties = MassCasualtyPlan.forRun(scenario, seed, (long) warmUpTicks * minutesPerTick);
             activeMinutesPerTick = minutesPerTick;
             random = new Random(seed);
-            if (autoTick) {
-                scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, tickInterval(minutesPerTick, startSpeed));
+            // The hours before the visible start, played at once: patients are already waiting.
+            for (int i = 0; i < warmUpTicks; i++) {
+                tickOnce();
             }
-            log.info("Simulation run {} started: scenario {}, traffic {}×, speed {}×, seed {}, clock {}, {} min per tick, max {} ticks{}",
-                    run.getId(), scenario, startTraffic, startSpeed, seed, ClinicModel.clock(simStart), minutesPerTick, maxTicks,
+            if (autoTick) {
+                ticksDue = 0;
+                lastBeat = clock.instant();
+                scheduled = scheduler.scheduleAtFixedRate(this::heartbeat, HEARTBEAT);
+            }
+            log.info("Simulation run {} started: scenario {}, traffic {}×, speed {}×, seed {}, clock {}{}, {} min per tick, max {} ticks{}",
+                    run.getId(), scenario, startTraffic, startSpeed, seed, ClinicModel.clock(visibleStart),
+                    warmUp ? " after a " + WARM_UP_MINUTES + "-minute warm-up" : "", minutesPerTick, maxTicks,
                     autoTick ? "" : ", manual ticks");
-            return run;
+            return runs.findById(run.getId()).orElseThrow();
         } finally {
             lock.unlock();
         }
@@ -178,12 +198,7 @@ public class SimulationEngine {
         try {
             requireActive();
             log.info("Simulation run {}: speed {}× → {}×", activeRunId, speed, newSpeed);
-            speed = newSpeed;
-            if (scheduled != null) {
-                scheduled.cancel(false);
-                Duration interval = tickInterval(activeMinutesPerTick, newSpeed);
-                scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, clock.instant().plus(interval), interval);
-            }
+            speed = newSpeed;   // the next heartbeat runs at the new speed
             return speed;
         } finally {
             lock.unlock();
@@ -254,11 +269,21 @@ public class SimulationEngine {
         return scheduled != null;
     }
 
-    private void scheduledTick() {
+    /**
+     * Runs the ticks owed since the last heartbeat at the current speed. A speed change needs no
+     * rescheduling: it only changes how fast ticks fall due.
+     */
+    private void heartbeat() {
         lock.lock();
         try {
-            if (activeRunId != null) {
+            if (activeRunId == null) return;
+            Instant now = clock.instant();
+            double tickMillis = tickInterval(activeMinutesPerTick, speed).toMillis();
+            ticksDue = Math.min(ticksDue + Duration.between(lastBeat, now).toMillis() / tickMillis, MAX_TICKS_PER_BEAT);
+            lastBeat = now;
+            while (ticksDue >= 1 && activeRunId != null) {
                 tickOnce();
+                ticksDue -= 1;
             }
         } catch (RuntimeException e) {
             log.error("Simulation tick failed; stopping run {}", activeRunId, e);
@@ -315,16 +340,16 @@ public class SimulationEngine {
 
     /**
      * Every field is optional; null means the configured default (traffic: the scenario's; speed:
-     * real time; start clock: the real time now).
+     * real time; start clock: the real time now; warm-up: on).
      */
     public record StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
                                Integer minutesPerTick, Integer maxTicks, Boolean autoTick, Double trafficMultiplier,
-                               Double speed, LocalTime startClock) {
+                               Double speed, LocalTime startClock, Boolean warmUp) {
 
-        /** For tests and the evaluation harness: the clock starts at 08:00 so runs are comparable. */
+        /** For tests and the evaluation harness: the clock starts at 08:00 with no warm-up, so runs are comparable. */
         public StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
                             Integer minutesPerTick, Integer maxTicks, Boolean autoTick) {
-            this(scenario, seed, tickIntervalSeconds, minutesPerTick, maxTicks, autoTick, null, null, LocalTime.of(8, 0));
+            this(scenario, seed, tickIntervalSeconds, minutesPerTick, maxTicks, autoTick, null, null, LocalTime.of(8, 0), false);
         }
     }
 
