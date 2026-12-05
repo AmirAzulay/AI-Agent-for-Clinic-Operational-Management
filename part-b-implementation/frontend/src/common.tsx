@@ -16,7 +16,8 @@ export function Stat({ label, value, tone, hint }:
   { label: string; value: number | string; tone?: 'warn' | 'bad'; hint?: string }) {
   return (
     <div className={`card stat ${tone ?? ''}`} title={hint}>
-      <div className="stat-value">{value}</div>
+      {/* Keyed by the value, so the number pops each time it changes. */}
+      <div className="stat-value" key={String(value)}>{value}</div>
       <div className="muted small">{label}</div>
     </div>
   )

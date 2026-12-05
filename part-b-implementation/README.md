@@ -200,7 +200,8 @@ minute) and 60× is an hour per real minute (1, 2, 5, 10, 20, 30, 60). The clock
 in Israel, so a regular day at 1× runs alongside the real one; `startClock` (`"08:00"`) starts it
 elsewhere. Speed can be changed while the run goes. A run first plays the two simulated hours
 before its start at once (`warmUp`, default on), so it opens on a clinic in mid-day rather than an
-empty one.
+empty one. The warm-up is always a regular day; the scenario begins when the run becomes visible
+(doctors go off, stock drops, War's first mass-casualty event comes 10–30 minutes later).
 
 **Traffic** is a multiplier from 1× (a regular day) to 6×, set at start and changeable while the
 run goes (it replaces the old fixed `RUSH` scenario). **Scenarios** shape the traffic and the

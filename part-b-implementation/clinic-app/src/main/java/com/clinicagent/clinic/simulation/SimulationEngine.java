@@ -113,13 +113,14 @@ public class SimulationEngine {
             double startTraffic = request.trafficMultiplier() != null ? request.trafficMultiplier() : scenario.defaultTraffic();
             checkTraffic(startTraffic);
 
+            // A run always opens on a regular clinic; the scenario begins when the run becomes visible.
             SimulationRun run = tx.execute(status -> {
-                reset.reset(scenario);
+                reset.reset();
                 return runs.save(new SimulationRun(seed, scenario.name(), interval, minutesPerTick, maxTicks,
                         clock.instant(), simStart));
             });
             activeRunId = run.getId();
-            activeScenario = scenario;
+            activeScenario = SimulationScenario.NORMAL;
             traffic = startTraffic;
             speed = startSpeed;
             massCasualties = MassCasualtyPlan.forRun(scenario, seed, (long) warmUpTicks * minutesPerTick);
@@ -129,6 +130,8 @@ public class SimulationEngine {
             for (int i = 0; i < warmUpTicks; i++) {
                 tickOnce();
             }
+            tx.executeWithoutResult(status -> reset.applyScenario(scenario));
+            activeScenario = scenario;
             if (autoTick) {
                 ticksDue = 0;
                 lastBeat = clock.instant();

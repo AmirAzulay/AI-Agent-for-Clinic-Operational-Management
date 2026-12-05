@@ -77,7 +77,7 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">Clinic Operations</div>
+        <div className="brand"><span className="logo" aria-hidden>+</span>Clinic Operations</div>
         <SimulationPill status={data.simulation} onClick={() => setTab({ kind: 'simulation' })} />
         <div className="user">
           <span>{session.displayName}</span>
@@ -107,7 +107,10 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
         {tab.kind !== 'staff' && tab.kind !== 'simulation' && (
           <div className="toolbar">
             <span className="muted small">
-              {data.error ? <span className="error">{data.error}</span> : data.updatedAt && <>Live · updated {data.updatedAt.toLocaleTimeString()}</>}
+              {data.error ? <span className="error">{data.error}</span> : data.updatedAt && (
+                <span className="live"><span className={`dot ${data.simulation?.running ? 'dot-live' : ''}`} aria-hidden />
+                  {data.simulation?.running ? 'Live' : 'Paused'} · updated {data.updatedAt.toLocaleTimeString()}</span>
+              )}
             </span>
           </div>
         )}

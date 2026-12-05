@@ -150,6 +150,21 @@ class SimulationApiTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void aRunWarmsUpAsARegularDayAndItsScenarioBeginsWhenItBecomesVisible() {
+        rest.exchange("/api/simulation/start", HttpMethod.POST,
+                manager(Map.of("scenario", "STAFF_SHORTAGE", "seed", 8, "autoTick", false, "startClock", "08:00")), String.class);
+        Integer warmUpWithAllDoctors = jdbc.queryForObject("""
+                select count(*) from patients where doctor_id in (select min(id) from doctors group by department_id)""", Integer.class);
+        assertThat(warmUpWithAllDoctors).as("the doctors sent home later still treated patients in the warm-up").isPositive();
+        assertThat(jdbc.queryForObject("select count(*) from doctors where not available", Integer.class)).isEqualTo(4);
+        rest.exchange("/api/simulation/stop", HttpMethod.POST, manager(null), String.class);
+
+        rest.exchange("/api/simulation/start", HttpMethod.POST,
+                manager(Map.of("scenario", "MEDICATION_SHORTAGE", "seed", 8, "autoTick", false, "startClock", "08:00")), String.class);
+        assertThat(jdbc.queryForObject("select count(*) from medications where stock > threshold + 5", Integer.class)).isZero();
+    }
+
+    @Test
     void historyServesSnapshotsAndTrendsForTheLatestRun() {
         rest.exchange("/api/simulation/start", HttpMethod.POST,
                 manager(Map.of("seed", 11, "autoTick", false, "startClock", "08:00")), String.class);
