@@ -21,13 +21,27 @@ public class ClinicResetService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void reset(SimulationScenario scenario) {
+        reset();
+        applyScenario(scenario);
+    }
+
+    /** Back to the initial state: a regular clinic, no scenario applied. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reset() {
         jdbc.update("delete from patients");
         jdbc.update("update treatment_rooms set status = initial_status");
         jdbc.update("update doctors set available = initially_available");
         jdbc.update("update medications set stock = initial_stock");
         jdbc.update("update departments set status = 'NORMAL'");
         jdbc.update("update alerts set active = false, resolved_at = now() where active");
+    }
 
+    /**
+     * The scenario's own conditions, applied to the clinic as it is now: after a regular warm-up
+     * this is the moment the scenario begins. Stock only ever drops here, never rises.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void applyScenario(SimulationScenario scenario) {
         if (scenario.oneDoctorOffPerDepartment()) {
             jdbc.update("""
                     update doctors set available = false
@@ -35,7 +49,7 @@ public class ClinicResetService {
                     """);
         }
         if (scenario.lowMedicationStock()) {
-            jdbc.update("update medications set stock = threshold + 5");
+            jdbc.update("update medications set stock = least(stock, threshold + 5)");
         }
     }
 }

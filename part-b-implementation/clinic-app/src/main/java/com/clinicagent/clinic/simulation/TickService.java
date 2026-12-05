@@ -36,11 +36,13 @@ import java.util.stream.Collectors;
  * One simulation tick, in one transaction (PLAN.md phase 2):
  * <ol>
  *   <li>treatments that are due end and free their room;</li>
- *   <li>new patients arrive per department (Poisson, by time of day and scenario);</li>
+ *   <li>new patients arrive per department (Poisson, by time of day, scenario and traffic, plus
+ *       any mass-casualty event);</li>
  *   <li>waiting patients past their patience walk out;</li>
  *   <li>waiting patients start treatment while a room and a doctor with capacity are free,
  *       most urgent first, then longest waiting; treatment uses medication;</li>
  *   <li>each department's status follows its queue;</li>
+ *   <li>the clinic raises, updates and closes its own alerts ({@link SystemAlerts});</li>
  *   <li>every {@code snapshot-every-minutes} a history snapshot is written, unless the size guard
  *       has paused history writes;</li>
  *   <li>the run stops by itself after its maximum number of ticks.</li>
@@ -67,12 +69,14 @@ public class TickService {
     private final SnapshotWriter snapshots;
     private final DatabaseSizeGuard sizeGuard;
     private final SimulationProperties properties;
+    private final SystemAlerts systemAlerts;
     private final Clock clock;
 
     public TickService(SimulationRunRepository runs, DepartmentRepository departments, TreatmentRoomRepository rooms,
                        DoctorRepository doctors, PatientRepository patients, MedicationRepository medications,
                        WalkoutService walkouts, PatienceSampler patience, SnapshotWriter snapshots,
-                       DatabaseSizeGuard sizeGuard, SimulationProperties properties, Clock clock) {
+                       DatabaseSizeGuard sizeGuard, SimulationProperties properties, SystemAlerts systemAlerts,
+                       Clock clock) {
         this.runs = runs;
         this.departments = departments;
         this.rooms = rooms;
@@ -84,11 +88,13 @@ public class TickService {
         this.snapshots = snapshots;
         this.sizeGuard = sizeGuard;
         this.properties = properties;
+        this.systemAlerts = systemAlerts;
         this.clock = clock;
     }
 
     @Transactional
-    public TickResult tick(long runId, SimulationScenario scenario, RandomGenerator random) {
+    public TickResult tick(long runId, RunConditions conditions, RandomGenerator random) {
+        SimulationScenario scenario = conditions.scenario();
         SimulationRun run = runs.findById(runId).orElseThrow();
         if (!run.isRunning()) {
             throw new IllegalStateException("Run " + runId + " is not running");
@@ -118,14 +124,20 @@ public class TickService {
             }
         }
 
-        // 2. Arrivals.
+        // 2. Arrivals: regular traffic, then mass-casualty patients on top.
         int arrivals = 0;
+        long tickStartMinute = simMinutes - minutesPerTick;
+        double massCasualty = conditions.massCasualties().intensity(tickStartMinute);
         for (Department d : allDepartments) {
-            int count = ClinicModel.poisson(
-                    ClinicModel.expectedArrivals(d.getName(), scenario.arrivalMultiplier(), simMinutes - minutesPerTick, minutesPerTick),
-                    random);
-            for (int i = 0; i < count; i++) {
-                Urgency urgency = ClinicModel.urgency(random);
+            double volume = scenario.volume(d.getName()) * conditions.traffic();
+            int regular = ClinicModel.poisson(
+                    ClinicModel.expectedArrivals(d.getName(), volume, tickStart, minutesPerTick), random);
+            int injured = massCasualty > 0
+                    ? ClinicModel.poisson(ClinicModel.expectedMassCasualtyArrivals(d.getName(), massCasualty, minutesPerTick), random)
+                    : 0;
+            for (int i = 0; i < regular + injured; i++) {
+                Urgency urgency = ClinicModel.urgency(random,
+                        i < regular ? scenario.urgencyMix() : SimulationScenario.UrgencyMix.MASS_CASUALTY);
                 Integer patienceMin = patience.sample(urgency, random);
                 Instant arrivedAt = now.minusSeconds(random.nextInt(0, minutesPerTick * 60));
                 if (arrivedAt.isBefore(tickStart)) arrivedAt = tickStart;
@@ -163,7 +175,7 @@ public class TickService {
                 if (doctor == null) break;
                 Patient patient = queue.removeFirst();
                 TreatmentRoom room = freeRooms.removeFirst();
-                Duration duration = ClinicModel.treatmentDuration(patient.getUrgency(), random);
+                Duration duration = ClinicModel.treatmentDuration(patient.getUrgency(), scenario.treatmentTimeFactor(), random);
                 patient.startTreatment(room, doctor, now, now.plus(duration));
                 room.setStatus(RoomStatus.OCCUPIED);
                 doctorLoad.merge(doctor.getId(), 1, Integer::sum);
@@ -174,9 +186,13 @@ public class TickService {
         }
 
         // 5. Department status follows the queue and room pressure.
+        Map<Long, Integer> waitingCounts = new HashMap<>();
+        Map<Long, Double> maxWaits = new HashMap<>();
         for (Department d : allDepartments) {
             List<Patient> waiting = waitingByDept.getOrDefault(d.getId(), List.of());
             double maxWait = waiting.stream().mapToDouble(p -> p.waitingMinutes(now)).max().orElse(0);
+            waitingCounts.put(d.getId(), waiting.size());
+            maxWaits.put(d.getId(), maxWait);
             boolean freeRoom = roomsByDept.getOrDefault(d.getId(), List.of()).stream()
                     .anyMatch(r -> r.getStatus() == RoomStatus.AVAILABLE);
             d.setStatus(ClinicModel.statusFor(waiting.size(), maxWait, freeRoom,
@@ -184,7 +200,13 @@ public class TickService {
         }
         patients.flush();
 
-        // 6. History snapshot.
+        // 6. The clinic's own alerts, with or without the agent.
+        Instant massCasualtyEnd = conditions.massCasualties().activeAt(tickStartMinute)
+                .map(e -> run.getSimStartedAt().plus(Duration.ofMinutes(e.end()))).orElse(null);
+        systemAlerts.update(run.getId(), now, allDepartments, waitingCounts, maxWaits, allMedications,
+                massCasualtyEnd, simMinutes % 5 == 0);
+
+        // 7. History snapshot.
         boolean snapshot = simMinutes % properties.snapshotEveryMinutes() == 0;
         boolean snapshotWritten = false;
         if (snapshot && sizeGuard.historyWritesAllowed()) {
@@ -193,7 +215,7 @@ public class TickService {
             snapshotWritten = true;
         }
 
-        // 7. A run ends by itself after its maximum number of ticks.
+        // 8. A run ends by itself after its maximum number of ticks.
         boolean completed = run.hasReachedMaxTicks();
         if (completed) {
             run.stop(clock.instant(), StopReason.COMPLETED);
@@ -231,6 +253,13 @@ public class TickService {
 
     private static <T> Map<Long, List<T>> byDepartment(List<T> items, java.util.function.Function<T, Long> department) {
         return items.stream().collect(Collectors.groupingBy(department, LinkedHashMap::new, Collectors.toList()));
+    }
+
+    /**
+     * What drives a run's arrivals: its scenario, the traffic multiplier (1×–6×, changeable while
+     * the run goes) and its mass-casualty events.
+     */
+    public record RunConditions(SimulationScenario scenario, double traffic, MassCasualtyPlan massCasualties) {
     }
 
     /** What one tick did, for logs, the step API and tests. */

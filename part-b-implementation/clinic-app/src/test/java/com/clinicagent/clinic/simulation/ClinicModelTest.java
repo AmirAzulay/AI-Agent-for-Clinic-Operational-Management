@@ -36,8 +36,8 @@ class ClinicModelTest {
     void arrivalsPeakLateMorningAndDropOvernight() {
         assertThat(ClinicModel.hourlyLoad(11)).isCloseTo(1.75, within(1e-9));
         assertThat(ClinicModel.hourlyLoad(23)).isCloseTo(0.25, within(1e-9));
-        assertThat(ClinicModel.hourOfDay(0)).isEqualTo(ClinicModel.START_HOUR);
-        assertThat(ClinicModel.hourOfDay(16 * 60)).isEqualTo(0.0);
+        assertThat(ClinicModel.hourOfDay(java.time.Instant.parse("2026-12-05T06:30:00Z"))).isEqualTo(8.5);   // Israel, UTC+2
+        assertThat(ClinicModel.clock(java.time.Instant.parse("2026-12-05T22:05:00Z"))).isEqualTo("00:05");
     }
 
     @Test

@@ -64,6 +64,19 @@ public class Alert {
         this.createdBy = createdBy;
     }
 
+    /** An alert stamped with a given time, e.g. the simulated time it was raised at. */
+    public Alert(String type, AlertSeverity severity, Department department, String message, Actor createdBy,
+                 Instant createdAt) {
+        this(type, severity, department, message, createdBy);
+        this.createdAt = createdAt;
+    }
+
+    /** Changes how serious the alert is and what it says, e.g. when a department goes from Overloaded to Critical. */
+    public void update(AlertSeverity severity, String message) {
+        this.severity = severity;
+        this.message = message;
+    }
+
     @PrePersist
     void onCreate() {
         if (createdAt == null) {
