@@ -1,0 +1,67 @@
+import type { Alert, DepartmentState } from './api'
+
+export const STATUS_LABEL: Record<DepartmentState['status'], string> = {
+  NORMAL: 'Normal',
+  WARNING: 'Warning',
+  OVERLOADED: 'Overloaded',
+  CRITICAL: 'Critical',
+}
+
+/** Rooms that can take patients now or later today: not closed, not in maintenance. */
+export function openRooms(d: DepartmentState): number {
+  return d.rooms.length - d.roomsInactive - d.roomsMaintenance
+}
+
+export function Stat({ label, value, tone, hint }:
+  { label: string; value: number | string; tone?: 'warn' | 'bad'; hint?: string }) {
+  return (
+    <div className={`card stat ${tone ?? ''}`} title={hint}>
+      <div className="stat-value">{value}</div>
+      <div className="muted small">{label}</div>
+    </div>
+  )
+}
+
+export function StatusBadge({ status }: { status: DepartmentState['status'] }) {
+  return <span className={`badge status-${status.toLowerCase()}`}>{STATUS_LABEL[status]}</span>
+}
+
+export function QueueBar({ department: d }: { department: DepartmentState }) {
+  const percent = Math.min(100, Math.round((d.waitingCount / d.maxQueue) * 100))
+  return (
+    <div className={`queue status-${d.status.toLowerCase()}`}>
+      <div className="queue-label">
+        <span><strong>{d.waitingCount}</strong> waiting</span>
+        <span className="muted small">max {d.maxQueue}</span>
+      </div>
+      <div className="bar" role="progressbar" aria-valuenow={d.waitingCount} aria-valuemin={0} aria-valuemax={d.maxQueue}>
+        <div className="bar-fill" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  )
+}
+
+export function AlertsPanel({ alerts, departments, title = 'Active alerts' }:
+  { alerts: Alert[]; departments: DepartmentState[]; title?: string }) {
+  const departmentName = (id: number | null) => departments.find((d) => d.id === id)?.name ?? 'Clinic'
+  return (
+    <section className="card">
+      <h2>{title}</h2>
+      {alerts.length === 0 ? (
+        <p className="muted">No active alerts.</p>
+      ) : (
+        <ul className="alerts">
+          {alerts.map((a) => (
+            <li key={a.id} className={`alert severity-${a.severity.toLowerCase()}`}>
+              <div className="alert-head">
+                <span className={`badge severity-${a.severity.toLowerCase()}`}>{a.severity}</span>
+                <span className="muted small">{departmentName(a.departmentId)} · {a.createdBy} · {new Date(a.createdAt).toLocaleTimeString()}</span>
+              </div>
+              <p>{a.message}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}

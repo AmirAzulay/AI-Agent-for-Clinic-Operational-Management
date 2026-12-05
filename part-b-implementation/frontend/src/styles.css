@@ -115,10 +115,34 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
   flex-wrap: wrap;
 }
 .brand { font-weight: 700; }
-.tabs { display: flex; gap: 4px; flex: 1; }
-.tab { border-color: transparent; background: transparent; }
+.user { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 16px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  margin-bottom: -1px;
+}
 .tab.active { background: var(--bg); border-color: var(--border); font-weight: 600; }
-.user { display: flex; align-items: center; gap: 10px; }
+.tab-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--normal); flex: none; }
+.tab-dot.status-warning { background: var(--warning); }
+.tab-dot.status-overloaded { background: var(--overloaded); }
+.tab-dot.status-critical { background: var(--critical); }
+.tab-count { font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--idle-bg); color: var(--muted); }
+.sim-pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; border-radius: 999px; }
+button.link { border: none; background: none; padding: 0; color: var(--primary); text-decoration: underline; }
 .content { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .toolbar { display: flex; justify-content: flex-end; }
 
@@ -126,6 +150,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
 .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .stat-value { font-size: 26px; font-weight: 700; }
 .stat.warn .stat-value { color: var(--overloaded); }
+.stat.bad .stat-value { color: var(--critical); }
 
 /* --- departments --- */
 .departments { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; }
@@ -135,6 +160,18 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
 .department.status-critical { border-top-color: var(--critical); }
 .department-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .department-header h2 { margin: 0; }
+.department-header h1 { margin: 0; }
+button.department.compact { text-align: left; font: inherit; color: inherit; cursor: pointer; }
+button.department.compact:hover { border-color: var(--muted); }
+.department .more { align-self: flex-end; }
+.department-hero { border-top: 4px solid var(--normal); display: flex; flex-direction: column; gap: 12px; }
+.department-hero.status-warning { border-top-color: var(--warning); }
+.department-hero.status-overloaded { border-top-color: var(--overloaded); }
+.department-hero.status-critical { border-top-color: var(--critical); }
+.department-hero p { margin: 0; }
+.room-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.room-list .room { display: flex; flex-direction: column; gap: 2px; font-size: 13px; padding: 8px 10px; }
+.badge.status-idle { color: var(--idle); background: var(--idle-bg); }
 
 .badge {
   display: inline-block;
@@ -173,9 +210,16 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
 .simulation-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .simulation-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
 .simulation p { margin: 0; }
+.simulation > button { align-self: flex-start; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--idle); flex: none; }
 .dot-live { background: var(--normal); box-shadow: 0 0 0 4px var(--normal-bg); }
 .bar.thin { height: 4px; }
+.traffic { color: var(--text); font-size: 15px; gap: 8px; }
+.traffic-value { font-size: 22px; }
+.traffic input[type=range] { padding: 0; border: none; background: none; accent-color: var(--primary); }
+.traffic-scale { display: flex; justify-content: space-between; }
+.mass-casualty { padding: 8px 12px; border-radius: 6px; background: var(--critical-bg); color: var(--critical); }
+.sources ul { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 button.danger { background: var(--critical); border-color: var(--critical); color: #fff; }
 
 /* --- patient flow --- */

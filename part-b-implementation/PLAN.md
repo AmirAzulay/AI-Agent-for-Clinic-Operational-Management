@@ -207,11 +207,15 @@ The limits sit 100–200 MB below Supabase's cap, so even a burst between two ch
   after 15–30 minutes and a short queue can still be a crisis: CRITICAL at max queue or a 45-minute
   wait; OVERLOADED at the overload threshold or with every room taken and a 25-minute wait; WARNING
   at the warning threshold or with every room taken and a 15-minute wait.
-- **Scenarios.** `NORMAL`, `RUSH` (1.8× arrivals), `STAFF_SHORTAGE` (one doctor off per department),
-  `MEDICATION_SHORTAGE` (stock starts just above threshold), `DISASTER` (3× arrivals plus both shortages). Starting a run resets the clinic to its
-  initial state first.
-- **Measured** on a normal day (seed 42): ~465 arrivals, ~15 % walkouts, departments reaching
-  Warning/Overloaded/Critical around the peak, the first medication below threshold by mid-afternoon.
+- **Arrival rates** come from Rambam Health Care Campus's 2022 emergency volume: 1× is ≈373
+  arrivals a day (README.md, "Simulation data").
+- **Traffic** is a 1×–6× multiplier, set at start and changeable while the run goes.
+- **Scenarios.** `NORMAL`, `WAR` (fewer arrivals, more urgent cases, 1–2 mass-casualty events a
+  day, from Israeli wartime ED studies), `COVID` (2020 lockdown volumes, one doctor per department
+  in isolation, longer treatments), `STAFF_SHORTAGE` (one doctor off per department),
+  `MEDICATION_SHORTAGE` (stock starts just above threshold), `DISASTER` (both shortages at 4×
+  traffic). The manager can also start a mass-casualty event at any time. Starting a run resets
+  the clinic to its initial state first.
   The constants live in `ClinicModel` so they are easy to tune.
 
 ## 4. Service architecture

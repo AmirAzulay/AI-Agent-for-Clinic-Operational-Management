@@ -110,7 +110,7 @@ class SimulationEngineTest extends PostgresIntegrationTest {
 
     @Test
     void startingAnotherRunResetsTheClinic() {
-        start(SimulationScenario.RUSH, 1);
+        engine.start(new StartRequest(SimulationScenario.NORMAL, 1L, null, null, null, false, 1.8));
         engine.step(120);
         engine.stop();
         assertThat(count("select count(*) from patients")).isPositive();
@@ -160,5 +160,54 @@ class SimulationEngineTest extends PostgresIntegrationTest {
         engine.stop();
         assertThatThrownBy(engine::stop).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> engine.step(1)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void theTrafficBarChangesArrivalsWhileTheRunGoes() {
+        start(SimulationScenario.NORMAL, 9);
+        int calm = engine.step(120).stream().mapToInt(TickService.TickResult::arrivals).sum();
+        assertThat(engine.setTraffic(5.0)).isEqualTo(5.0);
+        int busy = engine.step(120).stream().mapToInt(TickService.TickResult::arrivals).sum();
+
+        assertThat(busy).as("arrivals in the next two hours at 5×").isGreaterThan(calm * 3);
+        assertThatThrownBy(() -> engine.setTraffic(7.0)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> engine.setTraffic(0.5)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void aMassCasualtyEventFloodsEmergencyWithUrgentPatients() {
+        long run = start(SimulationScenario.NORMAL, 4).getId();
+        engine.step(60);
+        int emergencyBefore = count("""
+                select count(*) from patients p join departments d on d.id = p.department_id
+                where p.run_id = ? and d.name = 'Emergency'""", run);
+
+        MassCasualtyPlan.Event event = engine.triggerMassCasualty();
+        assertThat(event.start()).isEqualTo(60);
+        assertThat(engine.liveConditions().orElseThrow().massCasualty()).isEqualTo(event);
+        engine.step(60);
+
+        int emergencyDuring = count("""
+                select count(*) from patients p join departments d on d.id = p.department_id
+                where p.run_id = ? and d.name = 'Emergency'""", run) - emergencyBefore;
+        int urgentDuring = count("""
+                select count(*) from patients p join departments d on d.id = p.department_id
+                where p.run_id = ? and d.name = 'Emergency' and p.urgency = 'HIGH'
+                  and p.arrived_at >= (select sim_started_at from simulation_runs where id = ?) + interval '60 minutes'""",
+                run, run);
+        assertThat(emergencyDuring).as("Emergency arrivals in the event's first hour").isGreaterThan(emergencyBefore * 3);
+        assertThat(urgentDuring * 4).as("at least a quarter urgent (15 % on a regular day)").isGreaterThanOrEqualTo(emergencyDuring);
+    }
+
+    @Test
+    void warHasMassCasualtyEventsByItselfAndCovidSendsDoctorsHome() {
+        long war = start(SimulationScenario.WAR, 42).getId();
+        engine.step(1440);
+        assertThat(count("select count(distinct department_id) from department_snapshots where run_id = ? and status = 'CRITICAL'", war))
+                .as("departments driven CRITICAL by the day's mass-casualty events").isPositive();
+        // the run completes by itself after a simulated day
+
+        start(SimulationScenario.COVID, 42);
+        assertThat(count("select count(*) from doctors where not available")).isEqualTo(4);
     }
 }

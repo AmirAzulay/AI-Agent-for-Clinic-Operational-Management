@@ -46,6 +46,9 @@ public class SimulationEngine {
 
     private Long activeRunId;
     private SimulationScenario activeScenario;
+    private double traffic;
+    private MassCasualtyPlan massCasualties;
+    private int activeMinutesPerTick;
     private Random random;
     private ScheduledFuture<?> scheduled;
 
@@ -84,6 +87,8 @@ public class SimulationEngine {
             int minutesPerTick = request.minutesPerTick() != null ? request.minutesPerTick() : properties.minutesPerTick();
             int maxTicks = request.maxTicks() != null ? request.maxTicks() : properties.maxTicks();
             boolean autoTick = request.autoTick() == null || request.autoTick();
+            double startTraffic = request.trafficMultiplier() != null ? request.trafficMultiplier() : scenario.defaultTraffic();
+            checkTraffic(startTraffic);
 
             SimulationRun run = tx.execute(status -> {
                 reset.reset(scenario);
@@ -92,12 +97,15 @@ public class SimulationEngine {
             });
             activeRunId = run.getId();
             activeScenario = scenario;
+            traffic = startTraffic;
+            massCasualties = MassCasualtyPlan.forRun(scenario, seed);
+            activeMinutesPerTick = minutesPerTick;
             random = new Random(seed);
             if (autoTick) {
                 scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, Duration.ofSeconds(interval));
             }
-            log.info("Simulation run {} started: scenario {}, seed {}, {} s per tick, {} min per tick, max {} ticks{}",
-                    run.getId(), scenario, seed, interval, minutesPerTick, maxTicks, autoTick ? "" : ", manual ticks");
+            log.info("Simulation run {} started: scenario {}, traffic {}×, seed {}, {} s per tick, {} min per tick, max {} ticks{}",
+                    run.getId(), scenario, startTraffic, seed, interval, minutesPerTick, maxTicks, autoTick ? "" : ", manual ticks");
             return run;
         } finally {
             lock.unlock();
@@ -134,6 +142,63 @@ public class SimulationEngine {
         }
     }
 
+    /** Changes the running run's traffic multiplier from the next tick on. 409 if no run is active. */
+    public double setTraffic(double multiplier) {
+        checkTraffic(multiplier);
+        lock.lock();
+        try {
+            requireActive();
+            log.info("Simulation run {}: traffic {}× → {}×", activeRunId, traffic, multiplier);
+            traffic = multiplier;
+            return traffic;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Starts a mass-casualty event now, in any scenario. 409 if no run is active. */
+    public MassCasualtyPlan.Event triggerMassCasualty() {
+        lock.lock();
+        try {
+            requireActive();
+            MassCasualtyPlan.Event event = massCasualties.trigger(currentMinute());
+            log.info("Simulation run {}: mass-casualty event triggered at minute {}", activeRunId, event.start());
+            return event;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Traffic and any mass-casualty event of the active run, or empty when none is running. */
+    public java.util.Optional<LiveConditions> liveConditions() {
+        lock.lock();
+        try {
+            if (activeRunId == null) return java.util.Optional.empty();
+            long minute = currentMinute();
+            return java.util.Optional.of(new LiveConditions(activeRunId, traffic, massCasualties.activeAt(minute).orElse(null)));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private long currentMinute() {
+        long tick = runs.findById(activeRunId).orElseThrow().getCurrentTick();
+        return tick * activeMinutesPerTick;
+    }
+
+    private void requireActive() {
+        if (activeRunId == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "No simulation is running");
+        }
+    }
+
+    private static void checkTraffic(double multiplier) {
+        if (!(multiplier >= 1.0 && multiplier <= ClinicModel.MAX_TRAFFIC)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Traffic multiplier must be between 1 and " + ClinicModel.MAX_TRAFFIC);
+        }
+    }
+
     public boolean isAutoTicking() {
         return scheduled != null;
     }
@@ -154,7 +219,8 @@ public class SimulationEngine {
     }
 
     private TickService.TickResult tickOnce() {
-        TickService.TickResult result = ticks.tick(activeRunId, activeScenario, random);
+        TickService.TickResult result = ticks.tick(activeRunId,
+                new TickService.RunConditions(activeScenario, traffic, massCasualties), random);
         if (result.runCompleted()) {
             log.info("Simulation run {} completed after {} ticks", activeRunId, result.tick());
             clearActive();
@@ -181,6 +247,7 @@ public class SimulationEngine {
         }
         activeRunId = null;
         activeScenario = null;
+        massCasualties = null;
         random = null;
     }
 
@@ -195,8 +262,17 @@ public class SimulationEngine {
         }
     }
 
-    /** Every field is optional; null means the configured default. */
+    /** Every field is optional; null means the configured default (traffic: the scenario's). */
     public record StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
-                               Integer minutesPerTick, Integer maxTicks, Boolean autoTick) {
+                               Integer minutesPerTick, Integer maxTicks, Boolean autoTick, Double trafficMultiplier) {
+
+        public StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
+                            Integer minutesPerTick, Integer maxTicks, Boolean autoTick) {
+            this(scenario, seed, tickIntervalSeconds, minutesPerTick, maxTicks, autoTick, null);
+        }
+    }
+
+    /** @param massCasualty the event going on now, or null */
+    public record LiveConditions(long runId, double traffic, MassCasualtyPlan.Event massCasualty) {
     }
 }

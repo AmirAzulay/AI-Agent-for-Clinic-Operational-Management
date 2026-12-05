@@ -172,24 +172,57 @@ Before any shared deployment, give the seeded accounts real passwords or deactiv
 
 ## Simulation
 
-The clinic is empty until a simulation runs. In the dashboard, the clinic manager picks a
-scenario and a speed and clicks **Start simulation**; everyone sees the simulated clock and the
-clinic filling up. Starting a run resets the clinic first.
+The clinic is empty until a simulation runs. In the dashboard's **Simulation** tab the clinic
+manager picks a scenario, a traffic level and a speed and clicks **Start simulation**; everyone
+sees the simulated clock and the clinic filling up. Starting a run resets the clinic first.
+
+The dashboard has an **Overview** tab (the whole clinic: totals, a card per department, patient
+flow, alerts, medications), one tab per department (queue, waits, rooms, doctors, its flow, its
+alerts and a live feed), the **Simulation** tab and, for the manager, **Staff**.
 
 | Call | Who | What it does |
 |---|---|---|
-| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","tickIntervalSeconds","minutesPerTick","maxTicks","autoTick"}` |
+| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","tickIntervalSeconds","minutesPerTick","maxTicks","autoTick","trafficMultiplier"}` |
+| `PUT /api/simulation/traffic` | manager | `{"multiplier": 1–6}`: change the running run's traffic from the next tick |
+| `POST /api/simulation/mass-casualty` | manager | Start a mass-casualty event now, in any scenario |
 | `POST /api/simulation/stop` | manager | Stop the running simulation |
 | `POST /api/simulation/step?ticks=N` | manager | Run N ticks immediately (for runs started with `"autoTick": false`) |
-| `GET /api/simulation/status` | any staff | Running or not, simulated day and clock, scenario, seed |
+| `GET /api/simulation/status` | any staff | Running or not, simulated day and clock, scenario, seed, traffic, any mass-casualty event going on |
 | `GET /api/history/snapshots?lastMinutes=120` | any staff | Snapshot time series of the latest run |
 | `GET /api/history/trends?minutes=15` | any staff | Per-department and per-medication change (the agent's trends) |
 | `GET /api/clinic/activity?minutes=60` | any staff | Patient flow: arrivals, treatment starts, treated and walkouts per department, plus the latest events |
 
-Scenarios: `NORMAL`, `RUSH`, `STAFF_SHORTAGE`, `MEDICATION_SHORTAGE`, and `DISASTER` (all of
-them at once with 3× arrivals: every department collapses within the morning). A fixed `seed` reproduces a
-run exactly. One tick is one simulated minute; at the default 5 seconds per tick a simulated day
+**Traffic** is a multiplier from 1× (a regular day) to 6×, set at start and changeable while the
+run goes (it replaces the old fixed `RUSH` scenario). **Scenarios** shape the traffic and the
+starting conditions:
+
+| Scenario | What changes |
+|---|---|
+| `NORMAL` | A regular day at Rambam's rates |
+| `WAR` | Adults −13.5 %, children −19.5 %, more urgent cases, 1–2 mass-casualty events a day |
+| `COVID` | Adults −18.5 %, Orthopedics −30 %, children −45 %; one doctor per department in isolation, treatments 30 % longer |
+| `STAFF_SHORTAGE` | One doctor per department off |
+| `MEDICATION_SHORTAGE` | Stock starts just above threshold |
+| `DISASTER` | Both shortages, starting at 4× traffic: every department collapses within the morning |
+
+A **mass-casualty event** ramps up over 15 minutes, holds for 60–120 (90 when triggered by hand)
+and eases off over 45; at its height Emergency gets 6×, Orthopedics 4×, General Medicine 2× and
+Pediatrics 1.5× its regular arrivals, 60 % of them urgent. The traffic bar does not scale it.
+A fixed `seed` reproduces a run exactly, War's mass-casualty times included. One tick is one simulated minute; at the default 5 seconds per tick a simulated day
 takes 2 real hours, and the run stops by itself at its end. See PLAN.md §3.7 for the model.
+
+### Simulation data
+
+| Value | Source |
+|---|---|
+| 1× = 373 arrivals a day: General Medicine 110, Pediatrics 81, Orthopedics 72, Emergency 110 | Rambam Health Care Campus 2022: 106,641 adult emergency patients, 29,550 pediatric emergency visits ([AFORAM](https://aforam.org/rambam-hcc-2022-in-numbers/)). The adult split across departments is ours; Rambam does not publish one |
+| War: adults −13.5 %, children −19.5 %, levels 1–3 up, level 5 down | Gaza-border hospital, Oct 2023 – Nov 2024 ([BMC Emergency Medicine, 2026](https://link.springer.com/article/10.1186/s12873-026-01475-1)); Clalit, first month: general ED −12 %, pediatric −30 % ([Walla](https://healthy.walla.co.il/item/3827661)) |
+| COVID: −18.5 % overall, children −45 % | Sheba ED, March–October 2020 ([PMC8558758](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8558758/)); Shaare Zedek pediatric ED, March–April 2020 ([PMC8117792](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8117792/)) |
+| Mass-casualty size and timing, COVID isolation and longer treatments, the wartime and COVID urgency mix | Assumptions, not measured |
+
+No source has a daily open dataset of Israeli emergency-department visits; the Ministry of Health
+and the State Comptroller publish yearly reports. In wartime total visits went down, not up; the
+pressure comes from mass-casualty spikes and a heavier case mix, which is what `WAR` models.
 
 On Render's free plan the service sleeps after 15 minutes without visits, which also pauses a
 running simulation; keep the dashboard open while a run is going.

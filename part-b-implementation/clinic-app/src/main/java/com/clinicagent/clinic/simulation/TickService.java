@@ -36,7 +36,8 @@ import java.util.stream.Collectors;
  * One simulation tick, in one transaction (PLAN.md phase 2):
  * <ol>
  *   <li>treatments that are due end and free their room;</li>
- *   <li>new patients arrive per department (Poisson, by time of day and scenario);</li>
+ *   <li>new patients arrive per department (Poisson, by time of day, scenario and traffic, plus
+ *       any mass-casualty event);</li>
  *   <li>waiting patients past their patience walk out;</li>
  *   <li>waiting patients start treatment while a room and a doctor with capacity are free,
  *       most urgent first, then longest waiting; treatment uses medication;</li>
@@ -88,7 +89,8 @@ public class TickService {
     }
 
     @Transactional
-    public TickResult tick(long runId, SimulationScenario scenario, RandomGenerator random) {
+    public TickResult tick(long runId, RunConditions conditions, RandomGenerator random) {
+        SimulationScenario scenario = conditions.scenario();
         SimulationRun run = runs.findById(runId).orElseThrow();
         if (!run.isRunning()) {
             throw new IllegalStateException("Run " + runId + " is not running");
@@ -118,14 +120,20 @@ public class TickService {
             }
         }
 
-        // 2. Arrivals.
+        // 2. Arrivals: regular traffic, then mass-casualty patients on top.
         int arrivals = 0;
+        long tickStartMinute = simMinutes - minutesPerTick;
+        double massCasualty = conditions.massCasualties().intensity(tickStartMinute);
         for (Department d : allDepartments) {
-            int count = ClinicModel.poisson(
-                    ClinicModel.expectedArrivals(d.getName(), scenario.arrivalMultiplier(), simMinutes - minutesPerTick, minutesPerTick),
-                    random);
-            for (int i = 0; i < count; i++) {
-                Urgency urgency = ClinicModel.urgency(random);
+            double volume = scenario.volume(d.getName()) * conditions.traffic();
+            int regular = ClinicModel.poisson(
+                    ClinicModel.expectedArrivals(d.getName(), volume, tickStartMinute, minutesPerTick), random);
+            int injured = massCasualty > 0
+                    ? ClinicModel.poisson(ClinicModel.expectedMassCasualtyArrivals(d.getName(), massCasualty, minutesPerTick), random)
+                    : 0;
+            for (int i = 0; i < regular + injured; i++) {
+                Urgency urgency = ClinicModel.urgency(random,
+                        i < regular ? scenario.urgencyMix() : SimulationScenario.UrgencyMix.MASS_CASUALTY);
                 Integer patienceMin = patience.sample(urgency, random);
                 Instant arrivedAt = now.minusSeconds(random.nextInt(0, minutesPerTick * 60));
                 if (arrivedAt.isBefore(tickStart)) arrivedAt = tickStart;
@@ -163,7 +171,7 @@ public class TickService {
                 if (doctor == null) break;
                 Patient patient = queue.removeFirst();
                 TreatmentRoom room = freeRooms.removeFirst();
-                Duration duration = ClinicModel.treatmentDuration(patient.getUrgency(), random);
+                Duration duration = ClinicModel.treatmentDuration(patient.getUrgency(), scenario.treatmentTimeFactor(), random);
                 patient.startTreatment(room, doctor, now, now.plus(duration));
                 room.setStatus(RoomStatus.OCCUPIED);
                 doctorLoad.merge(doctor.getId(), 1, Integer::sum);
@@ -231,6 +239,13 @@ public class TickService {
 
     private static <T> Map<Long, List<T>> byDepartment(List<T> items, java.util.function.Function<T, Long> department) {
         return items.stream().collect(Collectors.groupingBy(department, LinkedHashMap::new, Collectors.toList()));
+    }
+
+    /**
+     * What drives a run's arrivals: its scenario, the traffic multiplier (1×–6×, changeable while
+     * the run goes) and its mass-casualty events.
+     */
+    public record RunConditions(SimulationScenario scenario, double traffic, MassCasualtyPlan massCasualties) {
     }
 
     /** What one tick did, for logs, the step API and tests. */

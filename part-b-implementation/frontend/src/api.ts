@@ -33,13 +33,16 @@ export interface StaffAccount {
   id: number; email: string; displayName: string; role: Role; active: boolean; createdAt: string
 }
 
-export type Scenario = 'NORMAL' | 'RUSH' | 'STAFF_SHORTAGE' | 'MEDICATION_SHORTAGE' | 'DISASTER'
+export type Scenario = 'NORMAL' | 'WAR' | 'COVID' | 'STAFF_SHORTAGE' | 'MEDICATION_SHORTAGE' | 'DISASTER'
 
 export interface SimulationStatus {
   runId: number | null; running: boolean; autoTick: boolean; scenario: Scenario | null; seed: number | null
   tick: number; maxTicks: number | null; minutesPerTick: number | null; tickIntervalSeconds: number | null
   simDay: number; simClock: string | null; simNow: string | null
   startedAt: string | null; stoppedAt: string | null; stopReason: 'STOPPED' | 'COMPLETED' | 'INTERRUPTED' | 'ERROR' | null
+  /** Null once the run has stopped. */
+  trafficMultiplier: number | null
+  massCasualty: { manual: boolean; startedClock: string; endsClock: string } | null
 }
 
 export type FlowEventType = 'ARRIVED' | 'TREATMENT_STARTED' | 'TREATED' | 'WALKED_OUT'
@@ -54,12 +57,45 @@ export interface Activity {
   total: FlowCounts; events: FlowEvent[]
 }
 
-export const SCENARIO_LABELS: Record<Scenario, string> = {
-  NORMAL: 'Normal day',
-  RUSH: 'Rush (1.8× arrivals)',
-  STAFF_SHORTAGE: 'Staff shortage (one doctor off per department)',
-  MEDICATION_SHORTAGE: 'Medication shortage (stock starts near threshold)',
-  DISASTER: 'Disaster (3× arrivals, doctors off, stock low)',
+export interface ScenarioInfo { label: string; description: string; defaultTraffic: number }
+
+export const SCENARIOS: Record<Scenario, ScenarioInfo> = {
+  NORMAL: {
+    label: 'Regular day',
+    description: 'Arrivals at Rambam\'s 2022 daily average (≈373 a day across the four departments). Busy late morning, quiet at night.',
+    defaultTraffic: 1,
+  },
+  WAR: {
+    label: 'War',
+    description: 'As measured in Israel since Oct 2023: about 13% fewer arrivals (20% fewer children), more urgent cases, and 1–2 mass-casualty events a day that flood Emergency and Orthopedics for 1–2 hours.',
+    defaultTraffic: 1,
+  },
+  COVID: {
+    label: 'COVID-19 lockdown',
+    description: 'As measured in Israel in 2020: about 18% fewer arrivals, 45% fewer children, fewer injuries. Assumed: one doctor per department in isolation and 30% longer treatments.',
+    defaultTraffic: 1,
+  },
+  STAFF_SHORTAGE: {
+    label: 'Staff shortage',
+    description: 'One doctor per department is off for the whole run.',
+    defaultTraffic: 1,
+  },
+  MEDICATION_SHORTAGE: {
+    label: 'Medication shortage',
+    description: 'Every medication starts just above its threshold, so shortages come within hours.',
+    defaultTraffic: 1,
+  },
+  DISASTER: {
+    label: 'Disaster',
+    description: 'Staff and medication shortages together, starting at 4× traffic. The clinic collapses.',
+    defaultTraffic: 4,
+  },
+}
+
+/** Label for a scenario name, including names from older runs that no longer exist (e.g. RUSH). */
+export function scenarioLabel(name: string | null): string {
+  if (!name) return ''
+  return SCENARIOS[name as Scenario]?.label ?? name.charAt(0) + name.slice(1).toLowerCase().replace(/_/g, ' ')
 }
 
 export const ROLE_LABELS: Record<Role, string> = {
@@ -107,8 +143,13 @@ export const api = {
   activity: (token: string, minutes = 60, limit = 40) =>
     request<Activity>(`/api/clinic/activity?minutes=${minutes}&limit=${limit}`, {}, token),
   simulationStatus: (token: string) => request<SimulationStatus>('/api/simulation/status', {}, token),
-  startSimulation: (token: string, body: { scenario: Scenario; seed?: number; tickIntervalSeconds?: number }) =>
+  startSimulation: (token: string,
+                    body: { scenario: Scenario; seed?: number; tickIntervalSeconds?: number; trafficMultiplier?: number }) =>
     request<SimulationStatus>('/api/simulation/start', { method: 'POST', body: JSON.stringify(body) }, token),
+  setTraffic: (token: string, multiplier: number) =>
+    request<SimulationStatus>('/api/simulation/traffic', { method: 'PUT', body: JSON.stringify({ multiplier }) }, token),
+  triggerMassCasualty: (token: string) =>
+    request<SimulationStatus>('/api/simulation/mass-casualty', { method: 'POST' }, token),
   stopSimulation: (token: string) => request<SimulationStatus>('/api/simulation/stop', { method: 'POST' }, token),
   changeOwnPassword: (token: string, currentPassword: string, newPassword: string) =>
     request<void>('/api/auth/password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }, token),

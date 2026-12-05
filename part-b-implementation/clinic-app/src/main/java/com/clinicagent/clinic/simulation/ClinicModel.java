@@ -23,13 +23,27 @@ public final class ClinicModel {
     /** Simulated clock time a run starts at. */
     public static final int START_HOUR = 8;
 
-    /** Base arrivals per simulated minute, by department name. Unknown departments use the default. */
-    static final Map<String, Double> ARRIVALS_PER_MINUTE = Map.of(
-            "General Medicine", 0.10,
-            "Pediatrics", 0.07,
-            "Orthopedics", 0.065,
-            "Emergency", 0.10);
-    static final double DEFAULT_ARRIVALS_PER_MINUTE = 0.07;
+    /**
+     * Arrivals on a regular day (traffic 1×), by department name. Based on Rambam Health Care
+     * Campus, Haifa, 2022: 106,641 adult emergency patients (≈292 a day) and 29,550 pediatric
+     * emergency visits (≈81 a day). Pediatrics takes the pediatric figure; the adult figure is
+     * split across General Medicine, Orthopedics and Emergency in the clinic's 3 : 2 : 3 mix.
+     * Rambam's own per-department split is not published.
+     */
+    static final Map<String, Double> DAILY_ARRIVALS = Map.of(
+            "General Medicine", 110.0,
+            "Pediatrics", 81.0,
+            "Orthopedics", 72.0,
+            "Emergency", 110.0);
+    static final double DEFAULT_DAILY_ARRIVALS = 80.0;
+
+    /** Highest traffic multiplier the dashboard and API accept. */
+    public static final double MAX_TRAFFIC = 6.0;
+
+    /** Base arrivals per simulated minute for a department, averaged over the day. */
+    public static double arrivalsPerMinute(String department) {
+        return DAILY_ARRIVALS.getOrDefault(department, DEFAULT_DAILY_ARRIVALS) / 1440.0;
+    }
 
     /** Arrival load by hour of day: 1.75× at the 11:00 peak, 0.25× at 23:00. */
     public static double hourlyLoad(double hourOfDay) {
@@ -40,11 +54,37 @@ public final class ClinicModel {
         return (START_HOUR + simMinutesSinceStart / 60.0) % 24;
     }
 
-    /** Expected arrivals in one tick for a department. */
-    public static double expectedArrivals(String department, double scenarioMultiplier, long simMinutesSinceStart,
+    /**
+     * Expected regular arrivals in one tick for a department.
+     *
+     * @param volume scenario volume for the department times the run's traffic multiplier
+     */
+    public static double expectedArrivals(String department, double volume, long simMinutesSinceStart,
                                           int minutesPerTick) {
-        double base = ARRIVALS_PER_MINUTE.getOrDefault(department, DEFAULT_ARRIVALS_PER_MINUTE);
-        return base * scenarioMultiplier * hourlyLoad(hourOfDay(simMinutesSinceStart)) * minutesPerTick;
+        return arrivalsPerMinute(department) * volume * hourlyLoad(hourOfDay(simMinutesSinceStart)) * minutesPerTick;
+    }
+
+    /**
+     * Arrival multiplier at the height of a mass-casualty event, by department: the injured go to
+     * Emergency and Orthopedics. An assumption shaped by the October 2023 reports of emergency
+     * departments overwhelmed for hours.
+     */
+    static final Map<String, Double> MASS_CASUALTY_PEAK = Map.of(
+            "Emergency", 6.0,
+            "Orthopedics", 4.0,
+            "General Medicine", 2.0,
+            "Pediatrics", 1.5);
+
+    /**
+     * Extra arrivals in one tick from a mass-casualty event, on top of regular traffic. They do not
+     * follow the time of day and the traffic bar does not scale them.
+     *
+     * @param intensity 0 outside an event, 1 at its height
+     */
+    public static double expectedMassCasualtyArrivals(String department, double intensity, int minutesPerTick) {
+        if (intensity <= 0) return 0;
+        double peak = MASS_CASUALTY_PEAK.getOrDefault(department, 1.0);
+        return arrivalsPerMinute(department) * (peak - 1.0) * intensity * minutesPerTick;
     }
 
     /** Poisson-distributed count with the given mean (Knuth's method; means here are small). */
@@ -59,10 +99,10 @@ public final class ClinicModel {
         return count;
     }
 
-    /** Urgency mix: 50 % LOW, 35 % MEDIUM, 15 % HIGH. */
-    public static Urgency urgency(RandomGenerator random) {
+    /** Urgency drawn from a mix (for a regular day: 50 % LOW, 35 % MEDIUM, 15 % HIGH). */
+    public static Urgency urgency(RandomGenerator random, SimulationScenario.UrgencyMix mix) {
         double r = random.nextDouble();
-        return r < 0.50 ? Urgency.LOW : r < 0.85 ? Urgency.MEDIUM : Urgency.HIGH;
+        return r < mix.low() ? Urgency.LOW : r < mix.low() + mix.medium() ? Urgency.MEDIUM : Urgency.HIGH;
     }
 
     /** Treatment length: LOW 10–20 min, MEDIUM 15–30 min, HIGH 25–50 min. */
@@ -73,6 +113,12 @@ public final class ClinicModel {
             case HIGH -> random.nextInt(25, 51);
         };
         return Duration.ofMinutes(minutes);
+    }
+
+    /** Treatment length scaled by a scenario factor (1.0 leaves it unchanged). */
+    public static Duration treatmentDuration(Urgency urgency, double factor, RandomGenerator random) {
+        Duration base = treatmentDuration(urgency, random);
+        return factor == 1.0 ? base : Duration.ofSeconds(Math.round(base.toSeconds() * factor));
     }
 
     /** Relative use of each medication by name; heavier for common drugs. */
