@@ -21,7 +21,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 @RestController
@@ -42,9 +47,10 @@ public class SimulationController {
     @PreAuthorize("hasRole('CLINIC_MANAGER')")
     @Operation(summary = "Reset the clinic and start a run (clinic manager). Every field is optional")
     public SimulationStatus start(@Valid @RequestBody(required = false) StartSimulationRequest request) {
-        StartSimulationRequest r = request != null ? request : new StartSimulationRequest(null, null, null, null, null, null, null);
+        StartSimulationRequest r = request != null ? request
+                : new StartSimulationRequest(null, null, null, null, null, null, null, null, null);
         engine.start(new SimulationEngine.StartRequest(r.scenario(), r.seed(), r.tickIntervalSeconds(),
-                r.minutesPerTick(), r.maxTicks(), r.autoTick(), r.trafficMultiplier()));
+                r.minutesPerTick(), r.maxTicks(), r.autoTick(), r.trafficMultiplier(), r.speed(), r.startClock()));
         return status();
     }
 
@@ -68,6 +74,14 @@ public class SimulationController {
     @Operation(summary = "Change the running simulation's traffic multiplier, 1 (a regular day) to 6 (clinic manager)")
     public SimulationStatus traffic(@Valid @RequestBody TrafficRequest request) {
         engine.setTraffic(request.multiplier());
+        return status();
+    }
+
+    @PutMapping("/speed")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    @Operation(summary = "Change how fast the simulated clock runs, 1 (real time) to 10 (clinic manager)")
+    public SimulationStatus speed(@Valid @RequestBody SpeedRequest request) {
+        engine.setSpeed(request.speed());
         return status();
     }
 
@@ -96,7 +110,13 @@ public class SimulationController {
             @Min(1) @Max(15) Integer minutesPerTick,
             @Min(1) @Max(10080) Integer maxTicks,
             Boolean autoTick,
-            @DecimalMin("1.0") @DecimalMax("6.0") Double trafficMultiplier) {
+            @DecimalMin("1.0") @DecimalMax("6.0") Double trafficMultiplier,
+            @DecimalMin("1.0") @DecimalMax("10.0") Double speed,
+            @Schema(type = "string", example = "08:00", description = "Simulated start time; default the real time now")
+            LocalTime startClock) {
+    }
+
+    public record SpeedRequest(@NotNull @DecimalMin("1.0") @DecimalMax("10.0") Double speed) {
     }
 
     public record TrafficRequest(@NotNull @DecimalMin("1.0") @DecimalMax("6.0") Double multiplier) {
@@ -116,31 +136,31 @@ public class SimulationController {
      * @param simDay   1 for the first simulated day
      * @param simClock simulated time of day, HH:mm (runs start at 08:00)
      * @param trafficMultiplier the running run's traffic multiplier; null once it has stopped
+     * @param speed             simulated minutes per real minute (1 = real time); null once it has stopped
      * @param massCasualty      the mass-casualty event going on now, or null
      */
     public record SimulationStatus(Long runId, boolean running, boolean autoTick, String scenario, Long seed,
                                    long tick, Integer maxTicks, Integer minutesPerTick, Integer tickIntervalSeconds,
                                    int simDay, String simClock, Instant simNow, Instant startedAt, Instant stoppedAt,
-                                   StopReason stopReason, Double trafficMultiplier, MassCasualtyStatus massCasualty) {
+                                   StopReason stopReason, Double trafficMultiplier, Double speed,
+                                   MassCasualtyStatus massCasualty) {
 
         static final SimulationStatus NONE = new SimulationStatus(
-                null, false, false, null, null, 0, null, null, null, 0, null, null, null, null, null, null, null);
+                null, false, false, null, null, 0, null, null, null, 0, null, null, null, null, null, null, null, null);
 
         static SimulationStatus of(SimulationRun run, boolean autoTick, SimulationEngine.LiveConditions live) {
-            long minutes = run.getCurrentTick() * run.getMinutesPerTick();
-            int day = (int) ((minutes + ClinicModel.START_HOUR * 60L) / 1440) + 1;
+            int day = (int) ChronoUnit.DAYS.between(run.getSimStartedAt().atZone(ClinicModel.ZONE).toLocalDate(),
+                    run.getSimNow().atZone(ClinicModel.ZONE).toLocalDate()) + 1;
             MassCasualtyStatus event = live == null || live.massCasualty() == null ? null : new MassCasualtyStatus(
-                    live.massCasualty().manual(), clock(live.massCasualty().start()), clock(live.massCasualty().end()));
+                    live.massCasualty().manual(), clockAt(run, live.massCasualty().start()), clockAt(run, live.massCasualty().end()));
             return new SimulationStatus(run.getId(), run.isRunning(), autoTick, run.getScenarioName(), run.getSeed(),
                     run.getCurrentTick(), run.getMaxTicks(), run.getMinutesPerTick(), run.getTickIntervalSec(),
-                    day, clock(minutes), run.getSimNow(), run.getStartedAt(), run.getStoppedAt(), run.getStopReason(),
-                    live == null ? null : live.traffic(), event);
+                    day, ClinicModel.clock(run.getSimNow()), run.getSimNow(), run.getStartedAt(), run.getStoppedAt(),
+                    run.getStopReason(), live == null ? null : live.traffic(), live == null ? null : live.speed(), event);
         }
 
-        /** Simulated time of day, HH:mm, for a number of minutes since the run started. */
-        static String clock(long minutesSinceStart) {
-            long minutes = minutesSinceStart + ClinicModel.START_HOUR * 60L;
-            return "%02d:%02d".formatted((minutes % 1440) / 60, minutes % 60);
+        private static String clockAt(SimulationRun run, long minutesSinceStart) {
+            return ClinicModel.clock(run.getSimStartedAt().plus(Duration.ofMinutes(minutesSinceStart)));
         }
     }
 }

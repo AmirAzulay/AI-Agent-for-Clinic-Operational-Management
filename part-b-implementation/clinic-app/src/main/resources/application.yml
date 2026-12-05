@@ -37,7 +37,7 @@ security:
 
 simulation:
   # Defaults for new runs; POST /api/simulation/start can override them per run.
-  tick-interval: ${SIMULATION_TICK_INTERVAL:5s}
+  tick-interval: ${SIMULATION_TICK_INTERVAL:60s}   # 60 s per simulated minute = real time
   minutes-per-tick: 1
   # One simulated day, then the run stops by itself.
   max-ticks: 1440

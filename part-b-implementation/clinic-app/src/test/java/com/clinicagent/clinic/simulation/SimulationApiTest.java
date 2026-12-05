@@ -56,7 +56,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
     @Test
     void theManagerStartsStepsAndStopsARun() {
         ResponseEntity<SimulationController.SimulationStatus> started = rest.exchange("/api/simulation/start",
-                HttpMethod.POST, manager(Map.of("scenario", "NORMAL", "seed", 5, "autoTick", false, "trafficMultiplier", 1.8)),
+                HttpMethod.POST, manager(Map.of("scenario", "NORMAL", "seed", 5, "autoTick", false, "trafficMultiplier", 1.8, "startClock", "08:00")),
                 SimulationController.SimulationStatus.class);
         assertThat(started.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(started.getBody().running()).isTrue();
@@ -98,7 +98,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
         assertThat(rest.exchange("/api/simulation/start", HttpMethod.POST,
                 manager(Map.of("tickIntervalSeconds", 0)), String.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
-        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("autoTick", false)), String.class);
+        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("autoTick", false, "startClock", "08:00")), String.class);
         assertThat(rest.exchange("/api/simulation/start", HttpMethod.POST, manager(null), String.class).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
     }
@@ -107,7 +107,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
     void theManagerChangesTrafficAndTriggersAMassCasualtyEventWhileTheRunGoes() {
         assertThat(rest.exchange("/api/simulation/traffic", HttpMethod.PUT, manager(Map.of("multiplier", 2.5)), String.class)
                 .getStatusCode()).as("no run yet").isEqualTo(HttpStatus.CONFLICT);
-        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("scenario", "WAR", "seed", 3, "autoTick", false)), String.class);
+        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("scenario", "WAR", "seed", 3, "autoTick", false, "startClock", "08:00")), String.class);
 
         SimulationController.SimulationStatus changed = rest.exchange("/api/simulation/traffic", HttpMethod.PUT,
                 manager(Map.of("multiplier", 2.5)), SimulationController.SimulationStatus.class).getBody();
@@ -128,9 +128,29 @@ class SimulationApiTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void byDefaultTheClockStartsAtTheRealTimeAndRunsAtRealSpeedUntilTheManagerChangesIt() {
+        SimulationController.SimulationStatus started = rest.exchange("/api/simulation/start", HttpMethod.POST,
+                manager(Map.of("autoTick", false)), SimulationController.SimulationStatus.class).getBody();
+        java.time.LocalTime realNow = java.time.LocalTime.now(ClinicModel.ZONE);
+        java.time.LocalTime simClock = java.time.LocalTime.parse(started.simClock());
+        assertThat(Math.abs(java.time.Duration.between(simClock, realNow.withSecond(0).withNano(0)).toMinutes()) % (24 * 60 - 1))
+                .as("simulated clock vs the real time in Israel").isLessThanOrEqualTo(1);
+        assertThat(started.speed()).isEqualTo(1.0);
+
+        SimulationController.SimulationStatus faster = rest.exchange("/api/simulation/speed", HttpMethod.PUT,
+                manager(Map.of("speed", 6)), SimulationController.SimulationStatus.class).getBody();
+        assertThat(faster.speed()).isEqualTo(6.0);
+        assertThat(rest.exchange("/api/simulation/speed", HttpMethod.PUT, manager(Map.of("speed", 11)), String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(rest.exchange("/api/simulation/speed", HttpMethod.PUT,
+                as("staff@clinic.local", "staff123", Map.of("speed", 2)), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
     void historyServesSnapshotsAndTrendsForTheLatestRun() {
         rest.exchange("/api/simulation/start", HttpMethod.POST,
-                manager(Map.of("seed", 11, "autoTick", false)), String.class);
+                manager(Map.of("seed", 11, "autoTick", false, "startClock", "08:00")), String.class);
         rest.exchange("/api/simulation/step?ticks=60", HttpMethod.POST, manager(null), String.class);
 
         Map<String, Object> series = rest.exchange("/api/history/snapshots?lastMinutes=30", HttpMethod.GET, staff(),
@@ -149,7 +169,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
     @Test
     @SuppressWarnings("unchecked")
     void theActivityFeedMatchesThePatientsTable() {
-        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("seed", 21, "autoTick", false, "trafficMultiplier", 1.8)), String.class);
+        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("seed", 21, "autoTick", false, "trafficMultiplier", 1.8, "startClock", "08:00")), String.class);
         rest.exchange("/api/simulation/step?ticks=180", HttpMethod.POST, manager(null), String.class);
 
         Map<String, Object> activity = rest.exchange("/api/clinic/activity?minutes=1440&limit=10", HttpMethod.GET, staff(),
@@ -177,7 +197,7 @@ class SimulationApiTest extends PostgresIntegrationTest {
 
     @Test
     void theClinicViewUsesTheSimulatedClock() {
-        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("seed", 11, "autoTick", false)), String.class);
+        rest.exchange("/api/simulation/start", HttpMethod.POST, manager(Map.of("seed", 11, "autoTick", false, "startClock", "08:00")), String.class);
         rest.exchange("/api/simulation/step?ticks=120", HttpMethod.POST, manager(null), String.class);
 
         Map<String, Object> status = rest.exchange("/api/simulation/status", HttpMethod.GET, staff(),

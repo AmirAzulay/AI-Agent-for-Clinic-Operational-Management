@@ -42,6 +42,8 @@ export interface SimulationStatus {
   startedAt: string | null; stoppedAt: string | null; stopReason: 'STOPPED' | 'COMPLETED' | 'INTERRUPTED' | 'ERROR' | null
   /** Null once the run has stopped. */
   trafficMultiplier: number | null
+  /** Simulated minutes per real minute (1 = real time); null once the run has stopped. */
+  speed: number | null
   massCasualty: { manual: boolean; startedClock: string; endsClock: string } | null
 }
 
@@ -144,10 +146,12 @@ export const api = {
     request<Activity>(`/api/clinic/activity?minutes=${minutes}&limit=${limit}`, {}, token),
   simulationStatus: (token: string) => request<SimulationStatus>('/api/simulation/status', {}, token),
   startSimulation: (token: string,
-                    body: { scenario: Scenario; seed?: number; tickIntervalSeconds?: number; trafficMultiplier?: number }) =>
+                    body: { scenario: Scenario; seed?: number; speed?: number; trafficMultiplier?: number }) =>
     request<SimulationStatus>('/api/simulation/start', { method: 'POST', body: JSON.stringify(body) }, token),
   setTraffic: (token: string, multiplier: number) =>
     request<SimulationStatus>('/api/simulation/traffic', { method: 'PUT', body: JSON.stringify({ multiplier }) }, token),
+  setSpeed: (token: string, speed: number) =>
+    request<SimulationStatus>('/api/simulation/speed', { method: 'PUT', body: JSON.stringify({ speed }) }, token),
   triggerMassCasualty: (token: string) =>
     request<SimulationStatus>('/api/simulation/mass-casualty', { method: 'POST' }, token),
   stopSimulation: (token: string) => request<SimulationStatus>('/api/simulation/stop', { method: 'POST' }, token),

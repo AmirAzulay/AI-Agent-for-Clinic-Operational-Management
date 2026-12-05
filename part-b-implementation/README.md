@@ -173,16 +173,19 @@ Before any shared deployment, give the seeded accounts real passwords or deactiv
 ## Simulation
 
 The clinic is empty until a simulation runs. In the dashboard's **Simulation** tab the clinic
-manager picks a scenario, a traffic level and a speed and clicks **Start simulation**; everyone
+manager picks a scenario, a speed and a traffic level and clicks **Start simulation**; everyone
 sees the simulated clock and the clinic filling up. Starting a run resets the clinic first.
 
 The dashboard has an **Overview** tab (the whole clinic: totals, a card per department, patient
 flow, alerts, medications), one tab per department (queue, waits, rooms, doctors, its flow, its
-alerts and a live feed), the **Simulation** tab and, for the manager, **Staff**.
+alerts and a live feed), **Medications** (stock shared by all departments), the **Simulation** tab
+and, for the manager, **Staff**. While a run goes, the speed and traffic sliders are also on the
+Overview.
 
 | Call | Who | What it does |
 |---|---|---|
-| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","tickIntervalSeconds","minutesPerTick","maxTicks","autoTick","trafficMultiplier"}` |
+| `POST /api/simulation/start` | manager | Optional body `{"scenario","seed","speed","trafficMultiplier","startClock","minutesPerTick","maxTicks","autoTick"}` |
+| `PUT /api/simulation/speed` | manager | `{"speed": 1–10}`: simulated minutes per real minute, from the next tick |
 | `PUT /api/simulation/traffic` | manager | `{"multiplier": 1–6}`: change the running run's traffic from the next tick |
 | `POST /api/simulation/mass-casualty` | manager | Start a mass-casualty event now, in any scenario |
 | `POST /api/simulation/stop` | manager | Stop the running simulation |
@@ -191,6 +194,11 @@ alerts and a live feed), the **Simulation** tab and, for the manager, **Staff**.
 | `GET /api/history/snapshots?lastMinutes=120` | any staff | Snapshot time series of the latest run |
 | `GET /api/history/trends?minutes=15` | any staff | Per-department and per-medication change (the agent's trends) |
 | `GET /api/clinic/activity?minutes=60` | any staff | Patient flow: arrivals, treatment starts, treated and walkouts per department, plus the latest events |
+
+**Speed** is how fast the simulated clock runs: 1× is real time (a simulated minute takes a real
+minute) and 10× is ten simulated minutes per real minute. The clock starts at the real time of day
+in Israel, so a regular day at 1× runs alongside the real one; `startClock` (`"08:00"`) starts it
+elsewhere. Speed can be changed while the run goes.
 
 **Traffic** is a multiplier from 1× (a regular day) to 6×, set at start and changeable while the
 run goes (it replaces the old fixed `RUSH` scenario). **Scenarios** shape the traffic and the
@@ -208,8 +216,8 @@ starting conditions:
 A **mass-casualty event** ramps up over 15 minutes, holds for 60–120 (90 when triggered by hand)
 and eases off over 45; at its height Emergency gets 6×, Orthopedics 4×, General Medicine 2× and
 Pediatrics 1.5× its regular arrivals, 60 % of them urgent. The traffic bar does not scale it.
-A fixed `seed` reproduces a run exactly, War's mass-casualty times included. One tick is one simulated minute; at the default 5 seconds per tick a simulated day
-takes 2 real hours, and the run stops by itself at its end. See PLAN.md §3.7 for the model.
+A fixed `seed` reproduces a run exactly, War's mass-casualty times included. One tick is one simulated minute. A simulated day takes 24 hours at 1× and
+2 h 24 min at 10×; the run stops by itself at its end. See PLAN.md §3.7 for the model.
 
 ### Simulation data
 

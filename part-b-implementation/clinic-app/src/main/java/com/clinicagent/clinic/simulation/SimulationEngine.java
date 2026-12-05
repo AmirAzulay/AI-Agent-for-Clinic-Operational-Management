@@ -17,6 +17,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -47,6 +50,7 @@ public class SimulationEngine {
     private Long activeRunId;
     private SimulationScenario activeScenario;
     private double traffic;
+    private double speed;
     private MassCasualtyPlan massCasualties;
     private int activeMinutesPerTick;
     private Random random;
@@ -81,10 +85,16 @@ public class SimulationEngine {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "A simulation is already running; stop it first");
             }
             SimulationScenario scenario = request.scenario() != null ? request.scenario() : SimulationScenario.NORMAL;
-            long seed = request.seed() != null ? request.seed() : new Random().nextLong();
-            int interval = request.tickIntervalSeconds() != null
-                    ? request.tickIntervalSeconds() : (int) properties.tickInterval().toSeconds();
+            // Random seeds stay short, so they are easy to read, copy and type back in to replay a run.
+            long seed = request.seed() != null ? request.seed() : new Random().nextLong(1, 10_000_000);
             int minutesPerTick = request.minutesPerTick() != null ? request.minutesPerTick() : properties.minutesPerTick();
+            // Speed = simulated minutes per real minute. A tick interval, if given, sets it instead.
+            double startSpeed = request.speed() != null ? request.speed()
+                    : request.tickIntervalSeconds() != null ? minutesPerTick * 60.0 / request.tickIntervalSeconds()
+                    : minutesPerTick * 60.0 / properties.tickInterval().toSeconds();
+            if (request.speed() != null) checkSpeed(startSpeed);
+            int interval = (int) Math.max(1, Math.round(tickInterval(minutesPerTick, startSpeed).toMillis() / 1000.0));
+            Instant simStart = simStart(request.startClock());
             int maxTicks = request.maxTicks() != null ? request.maxTicks() : properties.maxTicks();
             boolean autoTick = request.autoTick() == null || request.autoTick();
             double startTraffic = request.trafficMultiplier() != null ? request.trafficMultiplier() : scenario.defaultTraffic();
@@ -92,20 +102,22 @@ public class SimulationEngine {
 
             SimulationRun run = tx.execute(status -> {
                 reset.reset(scenario);
-                Instant now = clock.instant();
-                return runs.save(new SimulationRun(seed, scenario.name(), interval, minutesPerTick, maxTicks, now, now));
+                return runs.save(new SimulationRun(seed, scenario.name(), interval, minutesPerTick, maxTicks,
+                        clock.instant(), simStart));
             });
             activeRunId = run.getId();
             activeScenario = scenario;
             traffic = startTraffic;
+            speed = startSpeed;
             massCasualties = MassCasualtyPlan.forRun(scenario, seed);
             activeMinutesPerTick = minutesPerTick;
             random = new Random(seed);
             if (autoTick) {
-                scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, Duration.ofSeconds(interval));
+                scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, tickInterval(minutesPerTick, startSpeed));
             }
-            log.info("Simulation run {} started: scenario {}, traffic {}×, seed {}, {} s per tick, {} min per tick, max {} ticks{}",
-                    run.getId(), scenario, startTraffic, seed, interval, minutesPerTick, maxTicks, autoTick ? "" : ", manual ticks");
+            log.info("Simulation run {} started: scenario {}, traffic {}×, speed {}×, seed {}, clock {}, {} min per tick, max {} ticks{}",
+                    run.getId(), scenario, startTraffic, startSpeed, seed, ClinicModel.clock(simStart), minutesPerTick, maxTicks,
+                    autoTick ? "" : ", manual ticks");
             return run;
         } finally {
             lock.unlock();
@@ -156,6 +168,45 @@ public class SimulationEngine {
         }
     }
 
+    /**
+     * Changes how fast the running run's clock goes: 1 is real time, 10 is ten simulated minutes per
+     * real minute. Takes effect from the next tick. 409 if no run is active.
+     */
+    public double setSpeed(double newSpeed) {
+        checkSpeed(newSpeed);
+        lock.lock();
+        try {
+            requireActive();
+            log.info("Simulation run {}: speed {}× → {}×", activeRunId, speed, newSpeed);
+            speed = newSpeed;
+            if (scheduled != null) {
+                scheduled.cancel(false);
+                Duration interval = tickInterval(activeMinutesPerTick, newSpeed);
+                scheduled = scheduler.scheduleAtFixedRate(this::scheduledTick, clock.instant().plus(interval), interval);
+            }
+            return speed;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Real time between ticks for a speed (simulated minutes per real minute). */
+    static Duration tickInterval(int minutesPerTick, double speed) {
+        return Duration.ofMillis(Math.round(minutesPerTick * 60_000 / speed));
+    }
+
+    /** The simulated clock starts at the given time today, or at the real time now. */
+    private Instant simStart(LocalTime startClock) {
+        ZonedDateTime now = clock.instant().atZone(ClinicModel.ZONE).truncatedTo(ChronoUnit.MINUTES);
+        return (startClock == null ? now : now.with(startClock.withSecond(0).withNano(0))).toInstant();
+    }
+
+    private static void checkSpeed(double value) {
+        if (!(value >= 1.0 && value <= ClinicModel.MAX_SPEED)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Speed must be between 1 and " + ClinicModel.MAX_SPEED);
+        }
+    }
+
     /** Starts a mass-casualty event now, in any scenario. 409 if no run is active. */
     public MassCasualtyPlan.Event triggerMassCasualty() {
         lock.lock();
@@ -175,7 +226,7 @@ public class SimulationEngine {
         try {
             if (activeRunId == null) return java.util.Optional.empty();
             long minute = currentMinute();
-            return java.util.Optional.of(new LiveConditions(activeRunId, traffic, massCasualties.activeAt(minute).orElse(null)));
+            return java.util.Optional.of(new LiveConditions(activeRunId, traffic, speed, massCasualties.activeAt(minute).orElse(null)));
         } finally {
             lock.unlock();
         }
@@ -262,17 +313,22 @@ public class SimulationEngine {
         }
     }
 
-    /** Every field is optional; null means the configured default (traffic: the scenario's). */
+    /**
+     * Every field is optional; null means the configured default (traffic: the scenario's; speed:
+     * real time; start clock: the real time now).
+     */
     public record StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
-                               Integer minutesPerTick, Integer maxTicks, Boolean autoTick, Double trafficMultiplier) {
+                               Integer minutesPerTick, Integer maxTicks, Boolean autoTick, Double trafficMultiplier,
+                               Double speed, LocalTime startClock) {
 
+        /** For tests and the evaluation harness: the clock starts at 08:00 so runs are comparable. */
         public StartRequest(SimulationScenario scenario, Long seed, Integer tickIntervalSeconds,
                             Integer minutesPerTick, Integer maxTicks, Boolean autoTick) {
-            this(scenario, seed, tickIntervalSeconds, minutesPerTick, maxTicks, autoTick, null);
+            this(scenario, seed, tickIntervalSeconds, minutesPerTick, maxTicks, autoTick, null, null, LocalTime.of(8, 0));
         }
     }
 
     /** @param massCasualty the event going on now, or null */
-    public record LiveConditions(long runId, double traffic, MassCasualtyPlan.Event massCasualty) {
+    public record LiveConditions(long runId, double traffic, double speed, MassCasualtyPlan.Event massCasualty) {
     }
 }

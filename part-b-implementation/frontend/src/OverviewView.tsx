@@ -1,15 +1,19 @@
-import type { Activity, ClinicState, DepartmentState, Medication, SimulationStatus } from './api'
+import type { Activity, ClinicState, DepartmentState, SimulationStatus } from './api'
 import { AlertsPanel, openRooms, QueueBar, Stat, StatusBadge } from './common'
+import type { ReactNode } from 'react'
 import { FlowTable } from './PatientFlow'
 
 /** The whole clinic at a glance; each department card opens that department's tab. */
-export default function OverviewView({ state, activity, simulation, isManager, onSelectDepartment, onOpenSimulation }: {
+export default function OverviewView({ state, activity, simulation, isManager, onSelectDepartment, onOpenSimulation, onOpenMedications, controls }: {
   state: ClinicState
   activity: Activity | null
   simulation: SimulationStatus | null
   isManager: boolean
   onSelectDepartment: (id: number) => void
   onOpenSimulation: () => void
+  onOpenMedications: () => void
+  /** Speed and traffic sliders, shown while a run goes. */
+  controls: ReactNode
 }) {
   const sum = (f: (d: DepartmentState) => number) => state.departments.reduce((total, d) => total + f(d), 0)
   const totalWaiting = sum((d) => d.waitingCount)
@@ -23,6 +27,8 @@ export default function OverviewView({ state, activity, simulation, isManager, o
 
   return (
     <>
+      {simulation?.running && <section className="card">{controls}</section>}
+
       <section className="summary" aria-label="Clinic summary">
         <Stat label="Waiting" value={totalWaiting} />
         <Stat label="In treatment" value={totalInTreatment} />
@@ -32,7 +38,9 @@ export default function OverviewView({ state, activity, simulation, isManager, o
         {walkoutPercent != null && (
           <Stat label="Walked out, last hour" value={`${walkoutPercent}%`} tone={walkoutPercent >= 10 ? 'bad' : walkoutPercent > 0 ? 'warn' : undefined} />
         )}
-        <Stat label="Medications low" value={lowMedications} tone={lowMedications ? 'warn' : undefined} />
+        <button className="stat-link" onClick={onOpenMedications} title="Open the Medications tab">
+          <Stat label="Medications low →" value={`${lowMedications} / ${state.medications.length}`} tone={lowMedications ? 'warn' : undefined} />
+        </button>
         <Stat label="Active alerts" value={state.activeAlerts.length} tone={state.activeAlerts.length ? 'warn' : undefined} />
       </section>
 
@@ -64,8 +72,6 @@ export default function OverviewView({ state, activity, simulation, isManager, o
         <AlertsPanel alerts={state.activeAlerts} departments={state.departments} />
       </div>
 
-      <MedicationsPanel medications={state.medications} />
-
       {totalWaiting === 0 && totalInTreatment === 0 && (
         <p className="muted small center">
           No patients right now.{' '}
@@ -75,28 +81,5 @@ export default function OverviewView({ state, activity, simulation, isManager, o
         </p>
       )}
     </>
-  )
-}
-
-function MedicationsPanel({ medications }: { medications: Medication[] }) {
-  return (
-    <section className="card">
-      <h2>Medications <span className="muted small">shared by all departments</span></h2>
-      <table className="table">
-        <thead>
-          <tr><th>Name</th><th className="num">Stock</th><th className="num">Threshold</th><th /></tr>
-        </thead>
-        <tbody>
-          {medications.map((m) => (
-            <tr key={m.id} className={m.belowThreshold ? 'row-warn' : ''}>
-              <td>{m.name}</td>
-              <td className="num">{m.stock}</td>
-              <td className="num">{m.threshold}</td>
-              <td>{m.belowThreshold && <span className="badge status-warning">Low</span>}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
   )
 }

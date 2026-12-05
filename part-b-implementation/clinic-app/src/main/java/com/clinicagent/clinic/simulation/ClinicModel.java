@@ -4,6 +4,10 @@ import com.clinicagent.clinic.model.DepartmentStatus;
 import com.clinicagent.clinic.model.Urgency;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.random.RandomGenerator;
 
@@ -20,8 +24,11 @@ public final class ClinicModel {
     private ClinicModel() {
     }
 
-    /** Simulated clock time a run starts at. */
-    public static final int START_HOUR = 8;
+    /** Time zone of the simulated clock: the clinic is in Israel. */
+    public static final ZoneId ZONE = ZoneId.of("Asia/Jerusalem");
+
+    /** Highest simulation speed: 10 simulated minutes per real minute. 1 is real time. */
+    public static final double MAX_SPEED = 10.0;
 
     /**
      * Arrivals on a regular day (traffic 1×), by department name. Based on Rambam Health Care
@@ -50,8 +57,17 @@ public final class ClinicModel {
         return 1.0 + 0.75 * Math.cos(2 * Math.PI * (hourOfDay - 11) / 24);
     }
 
-    public static double hourOfDay(long simMinutesSinceStart) {
-        return (START_HOUR + simMinutesSinceStart / 60.0) % 24;
+    /** Hour of day, with fraction, of a simulated instant on the clinic's clock. */
+    public static double hourOfDay(Instant simTime) {
+        LocalTime t = simTime.atZone(ZONE).toLocalTime();
+        return t.getHour() + t.getMinute() / 60.0;
+    }
+
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
+
+    /** A simulated instant as HH:mm on the clinic's clock. */
+    public static String clock(Instant simTime) {
+        return simTime.atZone(ZONE).format(CLOCK);
     }
 
     /**
@@ -59,9 +75,8 @@ public final class ClinicModel {
      *
      * @param volume scenario volume for the department times the run's traffic multiplier
      */
-    public static double expectedArrivals(String department, double volume, long simMinutesSinceStart,
-                                          int minutesPerTick) {
-        return arrivalsPerMinute(department) * volume * hourlyLoad(hourOfDay(simMinutesSinceStart)) * minutesPerTick;
+    public static double expectedArrivals(String department, double volume, Instant tickStart, int minutesPerTick) {
+        return arrivalsPerMinute(department) * volume * hourlyLoad(hourOfDay(tickStart)) * minutesPerTick;
     }
 
     /**

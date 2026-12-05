@@ -214,10 +214,6 @@ button.department.compact:hover { border-color: var(--muted); }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--idle); flex: none; }
 .dot-live { background: var(--normal); box-shadow: 0 0 0 4px var(--normal-bg); }
 .bar.thin { height: 4px; }
-.traffic { color: var(--text); font-size: 15px; gap: 8px; }
-.traffic-value { font-size: 22px; }
-.traffic input[type=range] { padding: 0; border: none; background: none; accent-color: var(--primary); }
-.traffic-scale { display: flex; justify-content: space-between; }
 .mass-casualty { padding: 8px 12px; border-radius: 6px; background: var(--critical-bg); color: var(--critical); }
 .sources ul { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 button.danger { background: var(--critical); border-color: var(--critical); color: #fff; }
@@ -266,3 +262,18 @@ button.danger { background: var(--critical); border-color: var(--critical); colo
   .table { font-size: 13px; }
   .card { overflow-x: auto; }
 }
+
+/* --- run controls --- */
+.run-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px 24px; }
+.setting { color: var(--text); font-size: 14px; gap: 6px; }
+.setting-label { font-weight: 600; }
+.setting-value { font-size: 20px; }
+.setting.compact .setting-value { font-size: 16px; }
+.setting input[type=range] { padding: 0; border: none; background: none; accent-color: var(--primary); }
+.setting-scale { display: flex; justify-content: space-between; }
+.run-controls .error { grid-column: 1 / -1; }
+button.stat-link { padding: 0; border: none; background: none; text-align: left; font: inherit; color: inherit; }
+button.stat-link .card { height: 100%; }
+button.stat-link:hover .card { border-color: var(--muted); }
+.tab-count.warn { background: var(--warning-bg); color: var(--warning); }
+.level-cell { width: 30%; }

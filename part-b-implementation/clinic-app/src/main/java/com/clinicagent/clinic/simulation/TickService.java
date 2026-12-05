@@ -127,7 +127,7 @@ public class TickService {
         for (Department d : allDepartments) {
             double volume = scenario.volume(d.getName()) * conditions.traffic();
             int regular = ClinicModel.poisson(
-                    ClinicModel.expectedArrivals(d.getName(), volume, tickStartMinute, minutesPerTick), random);
+                    ClinicModel.expectedArrivals(d.getName(), volume, tickStart, minutesPerTick), random);
             int injured = massCasualty > 0
                     ? ClinicModel.poisson(ClinicModel.expectedMassCasualtyArrivals(d.getName(), massCasualty, minutesPerTick), random)
                     : 0;

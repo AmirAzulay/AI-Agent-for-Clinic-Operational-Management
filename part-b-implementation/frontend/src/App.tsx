@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ROLE_LABELS, type Session } from './api'
 import DepartmentView from './DepartmentView'
 import Login from './Login'
+import MedicationsView from './MedicationsView'
 import OverviewView from './OverviewView'
+import RunControls from './RunControls'
 import SimulationView, { SimulationPill } from './SimulationView'
 import StaffView from './StaffView'
 import { useClinicData } from './useClinicData'
@@ -30,12 +32,13 @@ function saveSession(session: Session | null) {
 }
 
 /** Tabs live in the URL hash (#overview, #department-2, #simulation, #staff) so a reload keeps the tab. */
-type Tab = { kind: 'overview' } | { kind: 'department'; id: number } | { kind: 'simulation' } | { kind: 'staff' }
+type Tab = { kind: 'overview' } | { kind: 'department'; id: number } | { kind: 'medications' } | { kind: 'simulation' } | { kind: 'staff' }
 
 function parseTab(hash: string): Tab {
   const department = /^#department-(\d+)$/.exec(hash)
   if (department) return { kind: 'department', id: Number(department[1]) }
   if (hash === '#simulation') return { kind: 'simulation' }
+  if (hash === '#medications') return { kind: 'medications' }
   if (hash === '#staff') return { kind: 'staff' }
   return { kind: 'overview' }
 }
@@ -91,6 +94,12 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
             {d.waitingCount > 0 && <span className="tab-count">{d.waitingCount}</span>}
           </TabButton>
         ))}
+        <TabButton active={is({ kind: 'medications' })} onClick={() => setTab({ kind: 'medications' })}>
+          Medications
+          {state && state.medications.some((m) => m.belowThreshold) && (
+            <span className="tab-count warn">{state.medications.filter((m) => m.belowThreshold).length} low</span>
+          )}
+        </TabButton>
         <TabButton active={is({ kind: 'simulation' })} onClick={() => setTab({ kind: 'simulation' })}>Simulation</TabButton>
         {isManager && <TabButton active={is({ kind: 'staff' })} onClick={() => setTab({ kind: 'staff' })}>Staff</TabButton>}
       </nav>
@@ -102,14 +111,19 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
             </span>
           </div>
         )}
-        {(tab.kind === 'overview' || tab.kind === 'department') && !state && (
+        {(tab.kind === 'overview' || tab.kind === 'department' || tab.kind === 'medications') && !state && (
           <p className="muted center">{data.error ?? 'Loading clinic state…'}</p>
         )}
         {tab.kind === 'overview' && state && (
           <OverviewView state={state} activity={data.activity} simulation={data.simulation} isManager={isManager}
                         onSelectDepartment={(id) => setTab({ kind: 'department', id })}
-                        onOpenSimulation={() => setTab({ kind: 'simulation' })} />
+                        onOpenSimulation={() => setTab({ kind: 'simulation' })}
+                        onOpenMedications={() => setTab({ kind: 'medications' })}
+                        controls={<RunControls token={session.token} status={data.simulation} isManager={isManager} compact
+                                               start={{ traffic: 1, speed: 1 }} onStart={() => {}}
+                                               onChange={data.reload} onUnauthorized={onLogout} />} />
         )}
+        {tab.kind === 'medications' && state && <MedicationsView medications={state.medications} />}
         {tab.kind === 'department' && state && (department
           ? <DepartmentView department={department} state={state} activity={data.activity} />
           : <p className="muted center">No such department. <button className="link" onClick={() => setTab({ kind: 'overview' })}>Back to the overview</button></p>)}

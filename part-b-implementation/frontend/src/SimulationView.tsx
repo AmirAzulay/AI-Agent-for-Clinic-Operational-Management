@@ -1,15 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { api, ApiError, SCENARIOS, scenarioLabel, type Scenario, type SimulationStatus } from './api'
+import RunControls, { type StartValues } from './RunControls'
 
 const SCENARIO_KEYS = Object.keys(SCENARIOS) as Scenario[]
-const SPEEDS = [
-  { seconds: 5, label: '12× (1 sim-minute every 5 s)' },
-  { seconds: 2, label: '30× (every 2 s)' },
-  { seconds: 1, label: '60× (every second)' },
-]
-const MAX_TRAFFIC = 6
-const TRAFFIC_MARKS = [1, 2, 3, 4, 5, 6]
-
 const STOP_REASON: Record<NonNullable<SimulationStatus['stopReason']>, string> = {
   STOPPED: 'stopped',
   COMPLETED: 'finished its day',
@@ -26,7 +19,7 @@ export function SimulationPill({ status, onClick }: { status: SimulationStatus |
       {status?.runId ? (
         <span>
           {running ? `Day ${status.simDay}, ${status.simClock}` : 'Simulation stopped'}
-          {running && <> · {scenarioLabel(status.scenario)} · {formatTraffic(status.trafficMultiplier)}</>}
+          {running && <> · {scenarioLabel(status.scenario)} · {formatX(status.speed)} speed · {formatX(status.trafficMultiplier)} traffic</>}
         </span>
       ) : <span>No simulation</span>}
       {status?.massCasualty && <span className="badge severity-critical">Mass-casualty event</span>}
@@ -34,8 +27,8 @@ export function SimulationPill({ status, onClick }: { status: SimulationStatus |
   )
 }
 
-function formatTraffic(value: number | null) {
-  return value == null ? '' : `${Number.isInteger(value) ? value : value.toFixed(1)}× traffic`
+function formatX(value: number | null) {
+  return value == null ? '' : `${Number.isInteger(value) ? value : value.toFixed(1)}×`
 }
 
 /** Status, scenario, traffic bar and mass-casualty button. Controls for the clinic manager only. */
@@ -47,23 +40,12 @@ export default function SimulationView({ token, status, isManager, onChange, onU
   onUnauthorized: () => void
 }) {
   const [scenario, setScenario] = useState<Scenario>('NORMAL')
-  const [traffic, setTraffic] = useState(1)
-  const [speed, setSpeed] = useState(5)
+  const [start, setStart] = useState<StartValues>({ traffic: 1, speed: 1 })
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const editingTraffic = useRef(false)
-  const pendingTraffic = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const running = status?.running ?? false
-  const liveTraffic = status?.trafficMultiplier ?? null
-
-  // While a run goes, the bar shows the run's traffic (someone else may change it too).
-  useEffect(() => {
-    if (running && liveTraffic != null && !editingTraffic.current) setTraffic(liveTraffic)
-  }, [running, liveTraffic])
-
-  useEffect(() => () => { if (pendingTraffic.current) clearTimeout(pendingTraffic.current) }, [])
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true)
@@ -81,19 +63,7 @@ export default function SimulationView({ token, status, isManager, onChange, onU
 
   function chooseScenario(next: Scenario) {
     setScenario(next)
-    setTraffic(SCENARIOS[next].defaultTraffic)
-  }
-
-  function moveTraffic(value: number) {
-    setTraffic(value)
-    if (!running) return
-    // Apply to the running simulation shortly after the bar stops moving.
-    editingTraffic.current = true
-    if (pendingTraffic.current) clearTimeout(pendingTraffic.current)
-    pendingTraffic.current = setTimeout(async () => {
-      await run(() => api.setTraffic(token, value))
-      editingTraffic.current = false
-    }, 350)
+    setStart({ ...start, traffic: SCENARIOS[next].defaultTraffic })
   }
 
   const progress = status?.maxTicks ? Math.min(100, Math.round((status.tick / status.maxTicks) * 100)) : 0
@@ -110,7 +80,7 @@ export default function SimulationView({ token, status, isManager, onChange, onU
               <strong>{running ? 'Simulation running' : `Simulation ${STOP_REASON[status.stopReason ?? 'STOPPED']}`}</strong>
               {' · '}Day {status.simDay}, {status.simClock}
               {' · '}{scenarioLabel(status.scenario)}
-              {running && <> · {formatTraffic(status.trafficMultiplier)}</>}
+              {running && <> · {formatX(status.speed)} speed · {formatX(status.trafficMultiplier)} traffic</>}
               <span className="muted small"> · seed {status.seed} · run #{status.runId}</span>
             </span>
           ) : (
@@ -131,23 +101,15 @@ export default function SimulationView({ token, status, isManager, onChange, onU
         )}
       </section>
 
-      <section className="card simulation" aria-label="Traffic">
-        <h2>Traffic</h2>
-        <label className="traffic">
-          <span>
-            <strong className="traffic-value">{traffic.toFixed(1)}×</strong>
-            {' '}{traffic === 1 ? 'a regular day' : `${Math.round(traffic * 373)} arrivals a day instead of 373`}
-          </span>
-          <input type="range" min={1} max={MAX_TRAFFIC} step={0.5} value={traffic} list="traffic-marks"
-                 disabled={!isManager}
-                 onChange={(e) => moveTraffic(Number(e.target.value))} aria-label="Traffic multiplier" />
-          <datalist id="traffic-marks">{TRAFFIC_MARKS.map((m) => <option key={m} value={m} />)}</datalist>
-          <span className="traffic-scale muted small">{TRAFFIC_MARKS.map((m) => <span key={m}>{m}×</span>)}</span>
-        </label>
+      <section className="card simulation" aria-label="Speed and traffic">
+        <h2>Speed and traffic</h2>
+        <RunControls token={token} status={status} isManager={isManager} start={start} onStart={setStart}
+                     onChange={onChange} onUnauthorized={onUnauthorized} />
         <p className="muted small">
-          1× is Rambam Health Care Campus's 2022 average day, about 373 emergency visits (292 adults, 81 children),
-          busiest late morning. {running ? 'Changes apply to the running simulation within a few seconds.' : 'The run starts at this level; you can change it while it runs.'}
-          {' '}Mass-casualty events come on top and are not scaled by this bar.
+          Speed: 1× is real time, and the simulated clock starts at the real time of day, so a regular day at 1× runs
+          alongside the real one. Traffic: 1× is Rambam Health Care Campus's 2022 average day, about 373 emergency
+          visits (292 adults, 81 children), busiest late morning. Both can be changed while the simulation runs, here
+          or on the Overview. Mass-casualty events come on top of traffic and are not scaled by it.
         </p>
         {isManager && running && (
           <div>
@@ -169,17 +131,12 @@ export default function SimulationView({ token, status, isManager, onChange, onU
                 {SCENARIO_KEYS.map((s) => <option key={s} value={s}>{SCENARIOS[s].label}</option>)}
               </select>
             </label>
-            <label>Speed
-              <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-                {SPEEDS.map((s) => <option key={s.seconds} value={s.seconds}>{s.label}</option>)}
-              </select>
-            </label>
             <label>Seed (optional)
               <input inputMode="numeric" placeholder="random" value={seed}
                      onChange={(e) => setSeed(e.target.value.replace(/[^0-9]/g, ''))} />
             </label>
             <button className="primary" disabled={busy} onClick={() => run(() => api.startSimulation(token, {
-              scenario, tickIntervalSeconds: speed, trafficMultiplier: traffic, ...(seed ? { seed: Number(seed) } : {}),
+              scenario, speed: start.speed, trafficMultiplier: start.traffic, ...(seed ? { seed: Number(seed) } : {}),
             }))}>
               Start simulation
             </button>
