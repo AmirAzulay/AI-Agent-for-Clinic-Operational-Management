@@ -43,6 +43,7 @@ class SimulationEngineTest extends PostgresIntegrationTest {
         jdbc.update("delete from department_snapshots");
         jdbc.update("delete from medication_snapshots");
         jdbc.update("delete from patients");
+        jdbc.update("delete from alerts where created_by = 'SYSTEM'");
         jdbc.update("delete from simulation_runs");
         jdbc.update("update treatment_rooms set status = initial_status");
         jdbc.update("update doctors set available = initially_available");
@@ -142,8 +143,11 @@ class SimulationEngineTest extends PostgresIntegrationTest {
 
         engine.step(240);   // 08:00 to 12:00
 
+        // With one patient per doctor, a queue can stop short of its maximum because patients give up first.
+        assertThat(count("select count(distinct department_id) from department_snapshots where run_id = ? and status in ('OVERLOADED', 'CRITICAL')", run))
+                .as("departments that reached OVERLOADED or CRITICAL").isEqualTo(4);
         assertThat(count("select count(distinct department_id) from department_snapshots where run_id = ? and status = 'CRITICAL'", run))
-                .as("departments that reached CRITICAL").isEqualTo(4);
+                .as("departments that reached CRITICAL").isGreaterThanOrEqualTo(3);
         assertThat(count("select count(distinct medication_id) from medication_snapshots where run_id = ? and stock < threshold", run))
                 .as("medications that fell below threshold").isPositive();
         int arrived = count("select count(*) from patients where run_id = ?", run);
@@ -209,5 +213,39 @@ class SimulationEngineTest extends PostgresIntegrationTest {
 
         start(SimulationScenario.COVID, 42);
         assertThat(count("select count(*) from doctors where not available")).isEqualTo(4);
+    }
+
+    @Test
+    void theClinicRaisesItsOwnAlertsAndClosesThemWhenTheProblemIsOver() {
+        start(SimulationScenario.DISASTER, 42);
+        engine.step(240);
+
+        assertThat(count("select count(distinct department_id) from alerts where created_by = 'SYSTEM' and type = 'DEPARTMENT_OVERLOAD'"))
+                .as("departments with an overload alert").isEqualTo(4);
+        assertThat(count("select count(*) from alerts where created_by = 'SYSTEM' and type = 'MEDICATION_SHORTAGE'"))
+                .as("medication alerts").isPositive();
+        assertThat(count("select count(*) from alerts where created_by = 'SYSTEM' and type = 'HIGH_WALKOUTS'"))
+                .as("walkout alerts").isPositive();
+        assertThat(count("""
+                select count(*) from (select type, department_id, message from alerts
+                where created_by = 'SYSTEM' and active and type <> 'MEDICATION_SHORTAGE'
+                group by type, department_id, message having count(*) > 1) d"""))
+                .as("one open alert per problem").isZero();
+
+        engine.setTraffic(1.0);
+        engine.step(600);   // the evening and night drain the queues
+        assertThat(count("select count(*) from alerts where created_by = 'SYSTEM' and type = 'DEPARTMENT_OVERLOAD' and resolved_at is not null"))
+                .as("overload alerts closed once departments recovered").isPositive();
+    }
+
+    @Test
+    void aMassCasualtyEventRaisesAnAlertForItsDuration() {
+        start(SimulationScenario.NORMAL, 4);
+        engine.step(10);
+        engine.triggerMassCasualty();
+        engine.step(1);
+        assertThat(count("select count(*) from alerts where type = 'MASS_CASUALTY' and active")).isEqualTo(1);
+        engine.step(160);
+        assertThat(count("select count(*) from alerts where type = 'MASS_CASUALTY' and active")).isZero();
     }
 }

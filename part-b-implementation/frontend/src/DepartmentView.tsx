@@ -60,15 +60,14 @@ export default function DepartmentView({ department: d, state, activity }:
         </section>
 
         <section className="card">
-          <h2>Doctors</h2>
+          <h2>Doctors <span className="muted small">one patient at a time each</span></h2>
           <table className="table">
-            <thead><tr><th>Name</th><th>Status</th><th className="num">Patients at once</th></tr></thead>
+            <thead><tr><th>Name</th><th>Status</th></tr></thead>
             <tbody>
               {d.doctors.map((doc) => (
                 <tr key={doc.id} className={doc.available ? '' : 'row-muted'}>
                   <td>{doc.name}</td>
                   <td>{doc.available ? <span className="badge status-normal">On shift</span> : <span className="badge status-idle">Off</span>}</td>
-                  <td className="num">{doc.maxConcurrentPatients}</td>
                 </tr>
               ))}
             </tbody>

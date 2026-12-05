@@ -219,7 +219,15 @@ starting conditions:
 A **mass-casualty event** ramps up over 15 minutes, holds for 60–120 (90 when triggered by hand)
 and eases off over 45; at its height Emergency gets 6×, Orthopedics 4×, General Medicine 2× and
 Pediatrics 1.5× its regular arrivals, 60 % of them urgent. The traffic bar does not scale it.
-A fixed `seed` reproduces a run exactly, War's mass-casualty times included. One tick is one simulated minute. A simulated day takes 24 hours at 1× and
+A fixed `seed` reproduces a run exactly, War's mass-casualty times included.
+
+**Doctors** treat one patient at a time, so a department treats at most as many patients at once
+as it has doctors on duty; opening a closed room helps only when a doctor is free for it.
+
+**Automatic alerts** (created by `SYSTEM`) are raised by the simulation itself, with or without
+the agent, and close when the problem is over: a department Overloaded or Critical, a medication
+below its threshold or out of stock, a mass-casualty event, a department where 20 % or more of the
+last hour's arrivals walked out. One tick is one simulated minute. A simulated day takes 24 hours at 1× and
 24 minutes at 60×; the run stops by itself at its end. See PLAN.md §3.7 for the model.
 
 ### Simulation data

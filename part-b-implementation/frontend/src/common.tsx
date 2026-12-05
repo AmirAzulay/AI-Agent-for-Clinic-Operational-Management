@@ -42,6 +42,12 @@ export function QueueBar({ department: d }: { department: DepartmentState }) {
   )
 }
 
+const ALERT_SOURCE: Record<Alert['createdBy'], string> = {
+  SYSTEM: 'Automatic',
+  AI: 'AI agent',
+  USER: 'Staff',
+}
+
 export function AlertsPanel({ alerts, departments, title = 'Active alerts' }:
   { alerts: Alert[]; departments: DepartmentState[]; title?: string }) {
   const departmentName = (id: number | null) => departments.find((d) => d.id === id)?.name ?? 'Clinic'
@@ -56,7 +62,7 @@ export function AlertsPanel({ alerts, departments, title = 'Active alerts' }:
             <li key={a.id} className={`alert severity-${a.severity.toLowerCase()}`}>
               <div className="alert-head">
                 <span className={`badge severity-${a.severity.toLowerCase()}`}>{a.severity}</span>
-                <span className="muted small">{departmentName(a.departmentId)} · {a.createdBy} · {new Date(a.createdAt).toLocaleTimeString()}</span>
+                <span className="muted small">{departmentName(a.departmentId)} · {ALERT_SOURCE[a.createdBy]} · {new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
               <p>{a.message}</p>
             </li>

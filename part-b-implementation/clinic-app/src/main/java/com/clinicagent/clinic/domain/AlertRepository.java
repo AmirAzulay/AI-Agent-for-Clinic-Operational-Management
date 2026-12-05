@@ -8,4 +8,6 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     List<Alert> findAllByOrderByCreatedAtDesc();
 
     List<Alert> findByActiveTrueOrderByCreatedAtDesc();
+
+    List<Alert> findByActiveTrueAndCreatedByOrderByIdAsc(com.clinicagent.clinic.model.Actor createdBy);
 }

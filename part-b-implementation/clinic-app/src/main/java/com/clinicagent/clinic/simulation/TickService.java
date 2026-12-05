@@ -42,6 +42,7 @@ import java.util.stream.Collectors;
  *   <li>waiting patients start treatment while a room and a doctor with capacity are free,
  *       most urgent first, then longest waiting; treatment uses medication;</li>
  *   <li>each department's status follows its queue;</li>
+ *   <li>the clinic raises, updates and closes its own alerts ({@link SystemAlerts});</li>
  *   <li>every {@code snapshot-every-minutes} a history snapshot is written, unless the size guard
  *       has paused history writes;</li>
  *   <li>the run stops by itself after its maximum number of ticks.</li>
@@ -68,12 +69,14 @@ public class TickService {
     private final SnapshotWriter snapshots;
     private final DatabaseSizeGuard sizeGuard;
     private final SimulationProperties properties;
+    private final SystemAlerts systemAlerts;
     private final Clock clock;
 
     public TickService(SimulationRunRepository runs, DepartmentRepository departments, TreatmentRoomRepository rooms,
                        DoctorRepository doctors, PatientRepository patients, MedicationRepository medications,
                        WalkoutService walkouts, PatienceSampler patience, SnapshotWriter snapshots,
-                       DatabaseSizeGuard sizeGuard, SimulationProperties properties, Clock clock) {
+                       DatabaseSizeGuard sizeGuard, SimulationProperties properties, SystemAlerts systemAlerts,
+                       Clock clock) {
         this.runs = runs;
         this.departments = departments;
         this.rooms = rooms;
@@ -85,6 +88,7 @@ public class TickService {
         this.snapshots = snapshots;
         this.sizeGuard = sizeGuard;
         this.properties = properties;
+        this.systemAlerts = systemAlerts;
         this.clock = clock;
     }
 
@@ -182,9 +186,13 @@ public class TickService {
         }
 
         // 5. Department status follows the queue and room pressure.
+        Map<Long, Integer> waitingCounts = new HashMap<>();
+        Map<Long, Double> maxWaits = new HashMap<>();
         for (Department d : allDepartments) {
             List<Patient> waiting = waitingByDept.getOrDefault(d.getId(), List.of());
             double maxWait = waiting.stream().mapToDouble(p -> p.waitingMinutes(now)).max().orElse(0);
+            waitingCounts.put(d.getId(), waiting.size());
+            maxWaits.put(d.getId(), maxWait);
             boolean freeRoom = roomsByDept.getOrDefault(d.getId(), List.of()).stream()
                     .anyMatch(r -> r.getStatus() == RoomStatus.AVAILABLE);
             d.setStatus(ClinicModel.statusFor(waiting.size(), maxWait, freeRoom,
@@ -192,7 +200,13 @@ public class TickService {
         }
         patients.flush();
 
-        // 6. History snapshot.
+        // 6. The clinic's own alerts, with or without the agent.
+        Instant massCasualtyEnd = conditions.massCasualties().activeAt(tickStartMinute)
+                .map(e -> run.getSimStartedAt().plus(Duration.ofMinutes(e.end()))).orElse(null);
+        systemAlerts.update(run.getId(), now, allDepartments, waitingCounts, maxWaits, allMedications,
+                massCasualtyEnd, simMinutes % 5 == 0);
+
+        // 7. History snapshot.
         boolean snapshot = simMinutes % properties.snapshotEveryMinutes() == 0;
         boolean snapshotWritten = false;
         if (snapshot && sizeGuard.historyWritesAllowed()) {
@@ -201,7 +215,7 @@ public class TickService {
             snapshotWritten = true;
         }
 
-        // 7. A run ends by itself after its maximum number of ticks.
+        // 8. A run ends by itself after its maximum number of ticks.
         boolean completed = run.hasReachedMaxTicks();
         if (completed) {
             run.stop(clock.instant(), StopReason.COMPLETED);
