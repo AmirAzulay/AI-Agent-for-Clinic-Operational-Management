@@ -13,9 +13,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Runs a paired policy comparison ({@link EdComparison}) and stores it: the request, the report
- * and every simulated day as a BATCH run, so any number in the report can be traced to its runs and
- * patients, and replayed from the seeds.
+ * Runs a paired policy comparison ({@link EdComparison}) and stores it: the request, the report and
+ * one header row per simulated day (BATCH run). The runs' patients, stages and events are not stored:
+ * the simulation is deterministic, so opening a run replays it from its seed and config, giving the
+ * same numbers the report was computed from.
  */
 @Service
 public class EdComparisonService {
@@ -40,11 +41,8 @@ public class EdComparisonService {
         EdComparison.Result result = EdComparison.run(ed.config(), request);
         Long id = jdbc.queryForObject("insert into ed_comparisons (created_by, request, report) values (?, ?::jsonb, ?::jsonb) returning id",
                 Long.class, user, write(request), write(result.report()));
-        boolean store = ed.historyWritesAllowed();
-        List<Long> runIds = store
-                ? result.runs().stream().map(r -> ed.storeBatch(r.simulator(), id, user)).toList()
-                : List.of();
-        return new Stored(id, Instant.now(), user, store, runIds, result.report());
+        List<Long> runIds = ed.storeBatchHeaders(result.runs().stream().map(EdComparison.Run::simulator).toList(), id, user);
+        return new Stored(id, Instant.now(), user, true, runIds, result.report());
     }
 
     public Optional<Stored> find(long id) {

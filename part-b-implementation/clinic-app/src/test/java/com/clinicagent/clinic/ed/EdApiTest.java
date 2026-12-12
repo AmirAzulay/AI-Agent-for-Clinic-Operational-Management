@@ -225,6 +225,33 @@ class EdApiTest extends PostgresIntegrationTest {
         assertThat(stored.path("runIds")).hasSize(6);
         long id = stored.path("id").asLong();
         assertThat(jdbc.queryForObject("select count(*) from ed_runs where comparison_id = ? and mode = 'BATCH'", Integer.class, id)).isEqualTo(6);
+        for (String table : List.of("ed_patients", "ed_stage_records", "ed_events")) {
+            assertThat(jdbc.queryForObject("select count(*) from " + table + " t join ed_runs r on r.id = t.run_id where r.comparison_id = ?",
+                    Integer.class, id)).as("comparison runs store only a header row, not " + table).isZero();
+        }
+
+        // Opening a comparison run replays it from its seed; the replayed runs add up to the report.
+        int arrivedBaseline = 0, completedBaseline = 0;
+        for (JsonNode runId : stored.path("runIds")) {
+            JsonNode run = call(manager, HttpMethod.GET, "/api/ed/runs/" + runId.asLong(), null, JsonNode.class);
+            if (!run.path("policy").path("diagnostics").asText().equals("SEQUENTIAL")) continue;
+            JsonNode counts = call(manager, HttpMethod.GET, "/api/ed/runs/" + runId.asLong() + "/metrics", null, JsonNode.class)
+                    .path("all").path("counts");
+            arrivedBaseline += counts.path("arrived").asInt();
+            completedBaseline += counts.path("completed").asInt();
+        }
+        assertThat(arrivedBaseline).isEqualTo(scenario.path("baseline").path("counts").path("arrived").asInt());
+        assertThat(completedBaseline).isEqualTo(scenario.path("baseline").path("counts").path("completed").asInt());
+        long firstRun = stored.path("runIds").get(0).asLong();
+        JsonNode journey = call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/ED-0001", null, JsonNode.class);
+        assertThat(journey.path("stages").get(0).path("stage").asText()).isEqualTo("REGISTRATION");
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/ED-0001", null, JsonNode.class))
+                .as("a replay is identical every time").isEqualTo(journey);
+
+        // A run made under another config is refused rather than replayed wrongly.
+        jdbc.update("update ed_runs set config_hash = 'other-config' where id = ?", firstRun);
+        assertThat(rest.exchange("/api/ed/runs/" + firstRun + "/patients/ED-0001", HttpMethod.GET, with(manager, null), String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
         JsonNode again = call(manager, HttpMethod.POST, "/api/ed/comparisons",
                 Map.of("seedCount", 3, "trafficLevels", List.of(1.0)), JsonNode.class);

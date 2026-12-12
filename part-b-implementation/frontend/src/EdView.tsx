@@ -677,7 +677,7 @@ function ComparisonResult({ stored }: { stored: StoredComparison }) {
       <section className="card" aria-label="Comparison summary">
         <h2>Comparison #{stored.id}: {policyLabel(r.baseline)} <span className="muted">vs</span> {policyLabel(r.candidate)}</h2>
         <p className="small muted">Seeds {r.seeds.join(', ')} · config {r.configVersion} ({r.configHash}) ·
-          {stored.runsStored ? ` ${stored.runIds.length} runs stored (#${stored.runIds[0]}–#${stored.runIds[stored.runIds.length - 1]}); every patient journey can be opened in Patient journey.` : ' runs not stored (database size guard).'}</p>
+          {` ${stored.runIds.length} runs (#${stored.runIds[0]}–#${stored.runIds[stored.runIds.length - 1]}). Only their seeds and settings are saved; opening one in Patient journey replays it exactly from its seed and config.`}</p>
         {r.worseSubgroups.length > 0 ? (
           <div className="worse"><strong>Got worse under the changed policy:</strong>
             <ul className="small">{r.worseSubgroups.map((w) => <li key={w}>{w}</li>)}</ul></div>

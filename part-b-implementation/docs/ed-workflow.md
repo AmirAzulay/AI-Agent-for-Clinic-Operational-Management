@@ -103,8 +103,23 @@ Log in as `manager@clinic.local` / `manager123` and open **ED workflow**:
    time in the ED, arrival→triage, arrival→first clinician, time waiting vs. being served vs. waiting for
    results or a bed, a timeline, a per-area table and every stage with queued, started and ended times,
    wait, duration, staff and station, and why it waited. Links look like `#ed-journey/<run>/<patient>`.
-3. **Run comparison**: baseline vs. changed policy over N seeds and 1–3 traffic levels. Every run is
-   stored, so any patient in it can be opened in Patient journey.
+3. **Run comparison**: baseline vs. changed policy over N seeds and 1–3 traffic levels. Each run gets a
+   header row (seed, traffic, policy, config hash). Its patients, stages and events are not stored. Opening
+   one in Patient journey replays it from the seed, which gives exactly the numbers the report was computed
+   from. A run whose config hash no longer matches the server's config is refused (409) rather than replayed
+   wrongly.
+
+### What is stored, and how much
+
+| Run type | Stored | Size |
+|---|---|---|
+| Live run | header row at start; patients, stages and events written in one transaction when it stops or reaches 24:00 | about 0.2–0.3 MB per day (~70 patients) |
+| Comparison | request + report (JSON) and one header row per run | a few KB per comparison |
+| Agent calls | one `ai_actions` row per call, written immediately | small |
+
+During a live run, the patients, stages and events are held in the backend's memory. The dashboard and
+the agent's `get_ed_state` read them from there. If the backend stops mid-run, that run is marked
+`INTERRUPTED` and its details are lost.
 
 Staff and reception can view everything but cannot start runs, act or compare. That is enforced in the backend (403).
 

@@ -70,7 +70,8 @@ Staff and reception users can see all of this. Only the clinic manager can start
 Both policies run on the same model with the same synthetic patients. Arrivals, levels, routes,
 durations and patience are generated once per seed from separate random streams, and the policy never
 draws randomness. We ran 10 seeds at normal (1.0×) and congested (1.4×) traffic. That gives 608 and 834
-synthetic arrivals per arm, 80 stored runs per comparison.
+synthetic arrivals per arm and 40 runs per comparison. Only the seeds and settings of these runs are
+saved. Any of them can be replayed exactly to inspect a single patient's journey.
 
 **Sequential vs. parallel diagnostics.** For patients who needed both lab and imaging, parallel
 diagnostics reduced the median stay from 255 to 199.5 minutes at normal traffic and from 288 to 237 under

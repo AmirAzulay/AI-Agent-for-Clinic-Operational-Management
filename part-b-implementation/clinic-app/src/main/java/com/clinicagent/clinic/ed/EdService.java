@@ -326,14 +326,20 @@ public class EdService {
     // ------------------------------------------------------------------ batch runs and storage
 
     /** Stores a finished simulator as a run (batch runs of a comparison). Returns the run id. */
-    public long storeBatch(EdSimulator sim, Long comparisonId, String user) {
+    /**
+     * Stores a comparison's runs as header rows only (seed, traffic, policy, config hash). The
+     * simulation is deterministic, so their patients, stages and events are rebuilt on demand by
+     * {@link #replay}: identical to what the comparison computed, at a few hundred bytes per run.
+     */
+    public List<Long> storeBatchHeaders(List<EdSimulator> sims, Long comparisonId, String user) {
         Instant simStart = simStart();
-        return tx.execute(status -> {
+        return tx.execute(status -> sims.stream().map(sim -> {
             long runId = insertRun("BATCH", comparisonId, sim.inputs().seed(), sim.inputs().traffic(), sim.policy(), simStart,
                     "COMPLETED", user);
-            writeRecords(runId, sim, simStart, "COMPLETED");
+            jdbc.update("update ed_runs set sim_now = ?, stopped_at = ? where id = ?", ts(simStart, sim.now()),
+                    Timestamp.from(clock.instant()), runId);
             return runId;
-        });
+        }).toList());
     }
 
     public boolean historyWritesAllowed() {
@@ -404,10 +410,18 @@ public class EdService {
     }
 
     private Optional<RunView> load(long runId) {
-        List<Object[]> run = jdbc.query("select sim_started_at, sim_now from ed_runs where id = ?",
-                (rs, i) -> new Object[] {rs.getTimestamp(1).toInstant(), rs.getTimestamp(2).toInstant()}, runId);
+        List<Object[]> run = jdbc.query("""
+                select sim_started_at, sim_now, mode, seed, traffic, diagnostics_policy, advisor_mode, config_hash
+                from ed_runs where id = ?""",
+                (rs, i) -> new Object[] {rs.getTimestamp(1).toInstant(), rs.getTimestamp(2).toInstant(), rs.getString(3),
+                        rs.getLong(4), rs.getDouble(5), rs.getString(6), rs.getString(7), rs.getString(8)}, runId);
         if (run.isEmpty()) return Optional.empty();
-        Instant simStart = (Instant) run.getFirst()[0];
+        Object[] r = run.getFirst();
+        Instant simStart = (Instant) r[0];
+        if ("BATCH".equals(r[2])) {
+            return Optional.of(replay(runId, simStart, (long) r[3], (double) r[4],
+                    new Policy(Diagnostics.valueOf((String) r[5]), AdvisorMode.valueOf((String) r[6])), (String) r[7]));
+        }
         int now = minute(simStart, (Instant) run.getFirst()[1]);
         List<PatientRecord> patients = jdbc.query("select * from ed_patients where run_id = ? order by arrived_at, patient_id",
                 (rs, i) -> new PatientRecord(rs.getString("patient_id"), rs.getInt("priority_level"), rs.getString("pathway"),
@@ -428,6 +442,17 @@ public class EdService {
                         rs.getString("detail")), runId);
         return Optional.of(new RunView(runId, false, new RunRecords(patients, stages, events), now, clock(simStart),
                 List.of(), List.of(), true));
+    }
+
+    /** Rebuilds a comparison run from its seed: same config, same inputs, same policy, same result. */
+    private RunView replay(long runId, Instant simStart, long seed, double traffic, Policy policy, String configHash) {
+        if (!config.hash().equals(configHash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, ("Run %d was simulated with config %s; this server runs "
+                    + "config %s, so it cannot be replayed exactly. Restore that config to open it.")
+                    .formatted(runId, configHash, config.hash()));
+        }
+        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy).runToEnd();
+        return new RunView(runId, false, sim.records(), sim.now(), clock(simStart), List.of(), List.of(), true);
     }
 
     private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, Instant simStart,
