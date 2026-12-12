@@ -637,7 +637,7 @@ function RecentPatients({ token, runId, guard, live, onPatient }: {
           <thead><tr><th>Patient</th><th>Priority</th><th>Arrived</th><th>Now</th><th className="num">Time in ED</th></tr></thead>
           <tbody>
             {inEd.map((p) => (
-              <tr key={p.patientId}>
+              <tr key={p.patientId} title={p.story ?? undefined}>
                 <td><button className="link" onClick={() => onPatient(runId, p.patientId)}>{p.patientId}</button></td>
                 <td><LevelBadge level={p.priorityLevel} /></td><td>{p.arrivedAt.clock}</td><td>{p.currentStage ?? '—'}</td>
                 <td className="num">{minutes(p.minutesInEd)}</td>
@@ -807,7 +807,7 @@ function JourneyDetail({ journey: j }: { journey: Journey }) {
         <h2>{j.patientId} <span className={`badge outcome-${j.outcome.toLowerCase()}`}>{OUTCOME[j.outcome]}</span>
            <LevelBadge level={j.priorityLevel} />
           <span className="muted small"> · {j.pathwayLabel}</span></h2>
-        <p className="verdict">{journeySentence(j)}</p>
+        <p className="verdict">{j.story ?? journeySentence(j)}</p>
         <div className="stats-row">
           <StatCard label={j.lengthOfStayMinutes != null ? 'Total time in the ED' : j.outcome === 'WALKED_OUT' ? 'Time before walking out' : 'Time in the ED so far'}
                     value={minutes(j.lengthOfStayMinutes ?? j.minutesInEdSoFar)} />
@@ -991,6 +991,7 @@ const SORT_VALUE: Record<SortKey, (r: PatientTotals) => number | string> = {
 function SummaryView({ token, status, guard, onPatient }: {
   token: string; status: EdStatus | null; guard: Guard; onPatient: (runId: number, patientId: string) => void
 }) {
+  const [allColumns, setAllColumns] = useState(false)
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [runId, setRunId] = useState<number | null>(status?.runId ?? null)
   const [severity, setSeverity] = useState<SeverityFilter>('ALL')
@@ -1107,15 +1108,18 @@ function SummaryView({ token, status, guard, onPatient }: {
           </details>
 
           <section className="card" aria-label="Per patient">
-            <h2>Per patient <span className="muted small">click a column to sort · click an ID for the full journey</span></h2>
+            <h2>Every patient: what happened <span className="muted small">click a column to sort · click an ID for the full journey</span></h2>
+            <label className="inline small"><input type="checkbox" checked={allColumns} onChange={(e) => setAllColumns(e.target.checked)} />
+              {' '}Show every time column</label>
             <div className="table-scroll">
-              <table className="table">
+              <table className="table patient-stories">
                 <thead><tr>
-                  {th('patientId', 'Patient', false)}{th('priorityLevel', 'Severity', false)}{th('outcome', 'Status', false)}
-                  {th('arrived', 'Arrived', false)}<th>Left</th>
-                  {th('timeInEdMinutes', 'Time in ED')}{th('waitMinutes', 'Waiting')}{th('serviceMinutes', 'Served')}
-                  {th('resultOrBedMinutes', 'Results / bed')}{th('arrivalToTriageMinutes', 'To triage')}
-                  {th('arrivalToFirstClinicianMinutes', 'To first clinician')}
+                  {th('patientId', 'Patient', false)}{th('priorityLevel', 'Priority', false)}{th('outcome', 'Status', false)}
+                  {allColumns && <>{th('arrived', 'Arrived', false)}<th>Left</th></>}
+                  {th('timeInEdMinutes', 'Time in ED')}{th('waitMinutes', 'Waiting')}
+                  {allColumns ? <>{th('serviceMinutes', 'Served')}
+                    {th('resultOrBedMinutes', 'Results / bed')}{th('arrivalToTriageMinutes', 'To triage')}
+                    {th('arrivalToFirstClinicianMinutes', 'To first clinician')}</> : <th>What happened</th>}
                 </tr></thead>
                 <tbody>
                   {rows.map((r) => (
@@ -1123,13 +1127,15 @@ function SummaryView({ token, status, guard, onPatient }: {
                       <td><button className="link" onClick={() => runId != null && onPatient(runId, r.patientId)}>{r.patientId}</button></td>
                       <td><LevelBadge level={r.priorityLevel} /></td>
                       <td className="small">{OUTCOME[r.outcome]}{r.stillInEd && r.currentStage ? <div className="muted">{r.currentStage}</div> : null}</td>
-                      <td>{r.arrivedAt.clock}</td><td>{r.departedAt?.clock ?? '—'}</td>
+                      {allColumns && <><td>{r.arrivedAt.clock}</td><td>{r.departedAt?.clock ?? '—'}</td></>}
                       <td className="num">{minutes(r.timeInEdMinutes)}{r.stillInEd ? ' so far' : ''}</td>
                       <td className="num">{minutes(r.waitMinutes)}</td>
-                      <td className="num">{minutes(r.serviceMinutes)}</td>
-                      <td className="num">{minutes(r.resultOrBedMinutes)}</td>
-                      <td className="num">{minutes(r.arrivalToTriageMinutes)}</td>
-                      <td className="num">{minutes(r.arrivalToFirstClinicianMinutes)}</td>
+                      {allColumns ? <>
+                        <td className="num">{minutes(r.serviceMinutes)}</td>
+                        <td className="num">{minutes(r.resultOrBedMinutes)}</td>
+                        <td className="num">{minutes(r.arrivalToTriageMinutes)}</td>
+                        <td className="num">{minutes(r.arrivalToFirstClinicianMinutes)}</td>
+                      </> : <td className="small story">{r.story}</td>}
                     </tr>
                   ))}
                 </tbody>
@@ -1158,10 +1164,10 @@ function SummaryView({ token, status, guard, onPatient }: {
     if (kind === 'patients') {
       downloadCsv(name, [...contextHeader, 'patient_id', 'priority_level', 'status', 'current_stage', 'arrived', 'left',
         'time_in_ed_min', 'still_in_ed', 'waiting_min', 'served_min', 'results_or_bed_min', 'arrival_to_triage_min',
-        'arrival_to_first_clinician_min'],
+        'arrival_to_first_clinician_min', 'what_happened'],
       rows.map((r) => [...context, r.patientId, r.priorityLevel, OUTCOME[r.outcome], r.currentStage, r.arrivedAt.clock,
         r.departedAt?.clock, r.timeInEdMinutes, r.stillInEd ? 'yes' : 'no', r.waitMinutes, r.serviceMinutes,
-        r.resultOrBedMinutes, r.arrivalToTriageMinutes, r.arrivalToFirstClinicianMinutes]))
+        r.resultOrBedMinutes, r.arrivalToTriageMinutes, r.arrivalToFirstClinicianMinutes, r.story]))
     } else if (kind === 'stages') {
       downloadCsv(name, [...contextHeader, 'stage', 'area', 'kind', 'patients', 'total_wait_min', 'avg_wait_min',
         'longest_wait_min', 'total_service_min', 'avg_service_min', 'waiting_now'],

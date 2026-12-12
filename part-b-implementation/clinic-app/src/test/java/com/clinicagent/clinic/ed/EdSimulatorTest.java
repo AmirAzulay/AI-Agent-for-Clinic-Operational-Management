@@ -87,6 +87,32 @@ class EdSimulatorTest {
      *   clinician 18, LOS 33.
      * </pre>
      */
+    /**
+     * The per-patient summary, by hand: registration takes 20 min and there is one clerk. A arrives at 0
+     * and registers 0–20; B arrives at 1 and waits 19 min for the clerk, registers 20–40, triage 40–45,
+     * first assessment 45–55 (44 min after arrival), discharge 55–60: 59 min in the ED.
+     */
+    @Test
+    void eachPatientGetsAPlainWordsSummaryOfTheirCaseAndWhatHappened() {
+        EdConfig config = fixture();
+        Map<String, Integer> minutes = Map.of("REGISTRATION", 20, "TRIAGE", 5, "FIRST_ASSESSMENT", 10, "DISCHARGE", 5);
+        RunRecords r = new EdSimulator(config, inputs(config,
+                patient("A", 0, 3, EdInputs.NO_DIAGNOSTICS, null, minutes),
+                patient("B", 1, 2, EdInputs.NO_DIAGNOSTICS, null, minutes)), SEQUENTIAL).runToEnd().records();
+
+        String story = EdViews.journey(config, r, "B", 240, m -> "t" + m).orElseThrow().story();
+        assertThat(story).isEqualTo("Priority 2 (most urgent); needed a doctor's assessment only. Arrived t1 and saw a doctor "
+                + "after 44 min. Longest wait: 19 min for registration (the only clerk was busy). Went home after 59 min in the ED.");
+        assertThat(EdViews.journey(config, r, "A", 240, m -> "t" + m).orElseThrow().story())
+                .startsWith("Priority 3 (urgent); needed a doctor's assessment only. Arrived t0 and saw a doctor after 25 min. Little waiting.");
+        assertThat(EdViews.plainCause("all 2 PHYSICIAN-qualified staff busy: Dr. A with ED-1 on Triage; Dr. B with ED-2 on X"))
+                .isEqualTo("both doctors were busy");
+        assertThat(EdViews.plainCause("all 1 open XRAY_ROOM busy: X-ray room 1; standby X-ray room 2 closed"))
+                .isEqualTo("the only open X-ray room was busy");
+        assertThat(EdViews.plainCause("no RADIOGRAPHY-qualified staff on shift (unavailable: Lina); no eligible alternative"))
+                .isEqualTo("no radiographer on shift");
+    }
+
     @Test
     void waitsAndCompletionTimesMatchAHandCalculation() {
         EdConfig config = fixture();

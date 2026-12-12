@@ -36,7 +36,9 @@ export interface RunMetrics { counts: Counts; walkoutRate: string; arrivalToTria
 export interface MetricsView { at: Time; live: boolean; notice: string; all: RunMetrics; slices: Record<string, RunMetrics> }
 
 export interface PatientRow { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time
-  currentStage: string | null; minutesInEd: number | null; lengthOfStayMinutes: number | null }
+  currentStage: string | null; minutesInEd: number | null; lengthOfStayMinutes: number | null
+  /** One plain sentence: the synthetic case (priority, route) and what happened to the patient. */
+  story: string | null }
 
 export interface JourneyStage { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; status: string
   prerequisites: string[]; readyAt: Time | null; startedAt: Time | null; endedAt: Time | null
@@ -50,6 +52,7 @@ export interface Journey {
   lengthOfStayMinutes: number | null; minutesInEdSoFar: number; currentStage: string | null
   stages: JourneyStage[]; byArea: AreaTime[]; totalWaitMinutes: number; totalServiceMinutes: number
   totalResultOrBedMinutes: number; next: { known: boolean; stages: string[]; note: string }; events: EdEvent[]; note: string
+  story: string | null
 }
 
 export interface RunSummary { id: number; mode: 'LIVE' | 'BATCH'; comparisonId: number | null; seed: number; traffic: number
@@ -69,7 +72,8 @@ export interface ListedComparison { id: number; createdAt: string; createdBy: st
 
 export interface PatientTotals { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time; departedAt: Time | null
   timeInEdMinutes: number; stillInEd: boolean; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number
-  arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null; currentStage: string | null }
+  arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null; currentStage: string | null
+  story: string | null }
 export interface StageTotals { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; patients: number
   totalWaitMinutes: number; averageWaitMinutes: number | null; longestWaitMinutes: number | null
   totalServiceMinutes: number; averageServiceMinutes: number | null; waitingNow: number }

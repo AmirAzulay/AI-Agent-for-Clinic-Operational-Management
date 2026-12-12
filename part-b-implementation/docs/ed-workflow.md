@@ -147,6 +147,15 @@ same verdict, and the playing days are already chosen; the rest is folded:
 
 Start one from the API with `mirrorDiagnostics` / `mirrorAdvisor` on `POST /api/ed/runs`.
 
+**What happened to each patient.** Every patient gets one plain sentence, built in the backend
+(`EdViews.story`) from their synthetic record only. It gives their case (synthetic priority level and route;
+there is no diagnosis in this model), when they arrived, how long until a doctor saw them, their longest wait
+and its cause in plain words (for example "both doctors were busy"), and how it ended. Example: "Priority 3
+(urgent); needed lab tests and an X-ray. Arrived 12:13 and saw a doctor after 37 min. Longest wait: 170 min
+for the X-ray (the only radiographer was busy). Still in the ED after 243 min; now: X-ray (waiting)." It is
+shown as the "What happened" column of Run summary (and in its CSV), as the first line of Patient journey,
+and as the hover text of the live list. A hand-calculated test checks the exact wording.
+
 **Wording on screen.** The pages use plain words instead of engine terms: "day #10" for seed 10,
 "normal / busy / very busy day" for traffic 1.0× / 1.4× / 1.8×, "tests one at a time / at the same time /
 smarter test order" for the SEQUENTIAL / PARALLEL / SMART policies, "suggestions" for the rule-based

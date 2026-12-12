@@ -436,3 +436,5 @@ details.more-card[open] > summary::before { content: '▾ '; }
 .past-list, .headline-list { margin: 6px 0; padding-left: 18px; }
 .headline-list li { margin: 4px 0; }
 section.plain { margin: 10px 0; }
+.patient-stories td.story { min-width: 380px; line-height: 1.35; }
+.patient-stories td:first-child, .patient-stories th:first-child { white-space: nowrap; }

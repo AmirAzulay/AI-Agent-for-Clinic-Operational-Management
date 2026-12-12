@@ -53,7 +53,107 @@ public final class EdViews {
                           Integer lengthOfStayMinutes, Integer minutesInEdSoFar, String currentStage,
                           List<JourneyStage> stages, List<AreaTime> byArea, int totalWaitMinutes,
                           int totalServiceMinutes, int totalResultOrBedMinutes, NextStep next,
-                          List<EventRecord> events, String note) {
+                          List<EventRecord> events, String note, String story) {
+
+        /** The same journey with its plain-words summary filled in. */
+        Journey withStory() {
+            return new Journey(patientId, priorityLevel, pathway, pathwayLabel, outcome, arrivedAt, triageStartedAt,
+                    firstClinicianAt, departedAt, arrivalToTriageMinutes, arrivalToFirstClinicianMinutes,
+                    lengthOfStayMinutes, minutesInEdSoFar, currentStage, stages, byArea, totalWaitMinutes,
+                    totalServiceMinutes, totalResultOrBedMinutes, next, events, note, EdViews.story(this));
+        }
+    }
+
+    /**
+     * One patient's case and what happened to them, in plain words, from the synthetic record only:
+     * "Priority 3 (urgent); needed lab tests and an X-ray. Arrived 14:22 and saw a doctor after 91 min.
+     * Longest wait: 196 min for the X-ray (the only radiographer was busy). Admitted to a ward after 453 min."
+     * The "case" is the synthetic priority level and route; there is no diagnosis in this model.
+     */
+    public static String story(Journey j) {
+        StringBuilder s = new StringBuilder();
+        s.append("Priority ").append(j.priorityLevel()).append(" (").append(levelWord(j.priorityLevel())).append("); ")
+                .append(routeWords(j.pathway(), j.pathwayLabel())).append(". ");
+        s.append("Arrived ").append(j.arrivedAt().clock());
+        if (j.arrivalToFirstClinicianMinutes() != null) {
+            s.append(" and saw a doctor after ").append(j.arrivalToFirstClinicianMinutes()).append(" min");
+        }
+        s.append(". ");
+        JourneyStage worst = j.stages().stream()
+                .filter(st -> "SERVICE".equals(st.kind()) && st.waitMinutes() != null && st.waitMinutes() >= 15)
+                .max(Comparator.comparingInt(JourneyStage::waitMinutes)).orElse(null);
+        if (worst != null) {
+            String cause = plainCause(worst.delayReason());
+            s.append("Longest wait: ").append(worst.waitMinutes()).append(" min for ")
+                    .append(worst.label().equals("X-ray") ? "the X-ray" : lowerFirst(worst.label()))
+                    .append(cause.isEmpty() ? "" : " (" + cause + ")").append(". ");
+        } else if (j.firstClinicianAt() != null) {
+            s.append("Little waiting. ");
+        }
+        int total = j.lengthOfStayMinutes() != null ? j.lengthOfStayMinutes() : j.minutesInEdSoFar();
+        int bed = j.stages().stream().filter(st -> "BED_WAIT".equals(st.stage()) && st.serviceMinutes() != null)
+                .mapToInt(JourneyStage::serviceMinutes).sum();
+        switch (j.outcome()) {
+            case "DISCHARGED" -> s.append("Went home after ").append(total).append(" min in the ED.");
+            case "ADMITTED" -> s.append("Admitted to a ward after ").append(total).append(" min in the ED")
+                    .append(bed >= 60 ? ", " + bed + " min of it waiting for a bed" : "").append('.');
+            case "WALKED_OUT" -> s.append("Walked out after ").append(total).append(" min without seeing a doctor.");
+            default -> s.append("Still in the ED after ").append(total).append(" min")
+                    .append(j.currentStage() == null ? "." : "; now: " + lowerFirst(j.currentStage()) + ".");
+        }
+        return s.toString();
+    }
+
+    private static String levelWord(int level) {
+        return level <= 2 ? "most urgent" : level == 3 ? "urgent" : "less urgent";
+    }
+
+    private static String routeWords(String pathway, String label) {
+        if (pathway == null) return "route not decided yet";
+        return switch (pathway) {
+            case "NO_DIAGNOSTICS" -> "needed a doctor's assessment only";
+            case "WITH_DIAGNOSTICS" -> "needed lab tests and an X-ray";
+            default -> "route: " + lowerFirst(label);
+        };
+    }
+
+    private static final Map<String, String[]> ROLE = Map.of(
+            "PHYSICIAN", new String[]{"doctor", "doctors"}, "TRIAGE", new String[]{"triage nurse", "triage nurses"},
+            "NURSING", new String[]{"nurse", "nurses"}, "RADIOGRAPHY", new String[]{"radiographer", "radiographers"},
+            "TRANSPORT", new String[]{"porter", "porters"}, "REGISTRATION", new String[]{"clerk", "clerks"});
+    private static final Map<String, String[]> ROOM = Map.of(
+            "XRAY_ROOM", new String[]{"X-ray room", "X-ray rooms"}, "EXAM_BAY", new String[]{"exam bay", "exam bays"});
+    private static final java.util.regex.Pattern STAFF_BUSY = java.util.regex.Pattern.compile("all (\\d+) ([A-Z_]+)-qualified staff busy");
+    private static final java.util.regex.Pattern NO_STAFF = java.util.regex.Pattern.compile("no ([A-Z_]+)-qualified staff on shift");
+    private static final java.util.regex.Pattern ROOM_BUSY = java.util.regex.Pattern.compile("all (\\d+) open ([A-Z_]+) busy");
+    private static final java.util.regex.Pattern NO_ROOM = java.util.regex.Pattern.compile("no ([A-Z_]+) open");
+
+    /** The engine's waiting reason in a few plain words; empty when it is not one of the known forms. */
+    static String plainCause(String reason) {
+        if (reason == null) return "";
+        var m = STAFF_BUSY.matcher(reason);
+        if (m.find()) {
+            String[] w = ROLE.getOrDefault(m.group(2), new String[]{m.group(2).toLowerCase(), m.group(2).toLowerCase()});
+            int n = Integer.parseInt(m.group(1));
+            return n == 1 ? "the only " + w[0] + " was busy" : n == 2 ? "both " + w[1] + " were busy" : "all " + n + " " + w[1] + " were busy";
+        }
+        m = NO_STAFF.matcher(reason);
+        if (m.find()) return "no " + ROLE.getOrDefault(m.group(1), new String[]{m.group(1).toLowerCase()})[0] + " on shift";
+        m = ROOM_BUSY.matcher(reason);
+        if (m.find()) {
+            String[] w = ROOM.getOrDefault(m.group(2), new String[]{m.group(2).toLowerCase(), m.group(2).toLowerCase()});
+            int n = Integer.parseInt(m.group(1));
+            return n == 1 ? "the only open " + w[0] + " was busy" : "all " + n + " " + w[1] + " were busy";
+        }
+        m = NO_ROOM.matcher(reason);
+        if (m.find()) return "no " + ROOM.getOrDefault(m.group(1), new String[]{m.group(1).toLowerCase()})[0] + " open";
+        if (reason.startsWith("patient is busy with ")) return "was busy with " + lowerFirst(reason.substring(21));
+        return "";
+    }
+
+    private static String lowerFirst(String text) {
+        if (text == null || text.isEmpty() || text.startsWith("X-ray")) return text;
+        return Character.toLowerCase(text.charAt(0)) + text.substring(1);
     }
 
     public static Optional<Journey> journey(EdConfig config, RunRecords records, String patientId, int nowMinute,
@@ -102,7 +202,8 @@ public final class EdViews {
                 end - p.arrivalMinute(), current.isEmpty() ? null : current, stages, byArea, wait, service, delay,
                 next(config, p, rows), events,
                 "Waits and services of parallel stages can overlap, so the stage totals can add up to more than the "
-                        + "time in the ED. All times are simulated; the patient and every value are synthetic."));
+                        + "time in the ED. All times are simulated; the patient and every value are synthetic.", null)
+                .withStory());
     }
 
     private static NextStep next(EdConfig config, PatientRecord p, List<StageRecord> rows) {
@@ -145,7 +246,7 @@ public final class EdViews {
     // ------------------------------------------------------------------ patient list
 
     public record PatientRow(String patientId, int priorityLevel, String outcome, Time arrivedAt, String currentStage,
-                             Integer minutesInEd, Integer lengthOfStayMinutes) {
+                             Integer minutesInEd, Integer lengthOfStayMinutes, String story) {
     }
 
     // ------------------------------------------------------------------ run summary
@@ -154,7 +255,7 @@ public final class EdViews {
     public record PatientTotals(String patientId, int priorityLevel, String outcome, Time arrivedAt, Time departedAt,
                                 int timeInEdMinutes, boolean stillInEd, int waitMinutes, int serviceMinutes,
                                 int resultOrBedMinutes, Integer arrivalToTriageMinutes,
-                                Integer arrivalToFirstClinicianMinutes, String currentStage) {
+                                Integer arrivalToFirstClinicianMinutes, String currentStage, String story) {
     }
 
     /** One stage over the selected patients: how many reached it, total and average wait and service. */
@@ -186,7 +287,7 @@ public final class EdViews {
         List<PatientTotals> rows = journeys.stream().map(j -> new PatientTotals(j.patientId(), j.priorityLevel(), j.outcome(),
                 j.arrivedAt(), j.departedAt(), j.lengthOfStayMinutes() != null ? j.lengthOfStayMinutes() : j.minutesInEdSoFar(),
                 j.departedAt() == null, j.totalWaitMinutes(), j.totalServiceMinutes(), j.totalResultOrBedMinutes(),
-                j.arrivalToTriageMinutes(), j.arrivalToFirstClinicianMinutes(), j.currentStage())).toList();
+                j.arrivalToTriageMinutes(), j.arrivalToFirstClinicianMinutes(), j.currentStage(), j.story())).toList();
 
         List<StageTotals> stages = new ArrayList<>();
         for (var e : config.stages().entrySet()) {
@@ -253,7 +354,8 @@ public final class EdViews {
                 .map(p -> new PatientRow(p.patientId(), p.level(), p.outcome().name(), time(p.arrivalMinute(), clock),
                         current.get(p.patientId()),
                         (p.departedMinute() != null ? p.departedMinute() : nowMinute) - p.arrivalMinute(),
-                        p.completed() ? p.lengthOfStay() : null))
+                        p.completed() ? p.lengthOfStay() : null,
+                        journey(config, records, p.patientId(), nowMinute, clock).map(Journey::story).orElse(null)))
                 .toList();
     }
 
