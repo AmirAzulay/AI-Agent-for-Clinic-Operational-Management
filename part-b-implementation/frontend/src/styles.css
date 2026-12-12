@@ -381,3 +381,5 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .findings p { margin: 2px 0 0; white-space: pre-wrap; }
 .journey-filters { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 .journey-filters .patient-select { grid-column: 1 / -1; }
+.id-entry { display: flex; gap: 8px; }
+.id-entry input { flex: 1; }

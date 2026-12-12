@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from './api'
 import { Stat as StatCard } from './common'
 import {
@@ -439,6 +439,8 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   const [query, setQuery] = useState('')
   const [severity, setSeverity] = useState<SeverityFilter>('ALL')
   const [state, setState] = useState<StateFilter>('ALL')
+  const choosing = useRef(false)
+  const [notFound, setNotFound] = useState<string | null>(null)
   const [patients, setPatients] = useState<PatientRow[]>([])
   const [journey, setJourney] = useState<Journey | null>(null)
   const [metrics, setMetrics] = useState<MetricsView | null>(null)
@@ -458,7 +460,8 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   useEffect(() => {
     if (runId == null) return
     const load = () => {
-      guard(() => edApi.patients(token, runId)).then((r) => r && setPatients(r))
+      // While the user has the patient list open, keep it still: new arrivals join after they choose.
+      guard(() => edApi.patients(token, runId)).then((r) => { if (r && !choosing.current) setPatients(r) })
       guard(() => edApi.metrics(token, runId)).then((m) => m && setMetrics(m))
       if (patientId) guard(() => edApi.journey(token, runId, patientId)).then((j) => setJourney(j ?? null))
     }
@@ -480,6 +483,20 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   }
   const chosenShown = patientId != null && filtered.some((p) => p.patientId === patientId)
 
+  /** Opens the typed ID. "26" and "ed-26" both mean ED-0026. */
+  function openTyped() {
+    if (runId == null) return
+    const raw = query.trim().toUpperCase()
+    if (!raw) return
+    const digits = raw.replace(/^ED-?/, '')
+    const id = /^\d+$/.test(digits) ? `ED-${digits.padStart(4, '0')}` : raw
+    const found = patients.find((p) => p.patientId === id)
+    if (!found) { setNotFound(`No patient ${id} in run #${runId} (yet).`); return }
+    setNotFound(null)
+    setQuery(found.patientId)
+    onPatient(runId, found.patientId)
+  }
+
   return (
     <>
       <section className="card simulation" aria-label="Find a patient">
@@ -496,37 +513,28 @@ function JourneyView({ token, status, guard, link, onPatient }: {
           </label>
           <label>Severity (synthetic priority)
             <select value={severity} onChange={(e) => setSeverity(e.target.value as SeverityFilter)}>
-              {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => (
-                <option key={k} value={k}>{SEVERITY_LABEL[k]} ({k === 'ALL' ? patients.length
-                  : patients.filter((p) => SEVERITY_FILTER[k].includes(p.priorityLevel)).length})</option>
-              ))}
+              {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => <option key={k} value={k}>{SEVERITY_LABEL[k]}</option>)}
             </select>
           </label>
           <label>Status
             <select value={state} onChange={(e) => setState(e.target.value as StateFilter)}>
-              {(Object.keys(STATE_LABEL) as StateFilter[]).map((k) => (
-                <option key={k} value={k}>{STATE_LABEL[k]} ({k === 'ALL' ? patients.length
-                  : patients.filter((p) => STATE_FILTER[k].includes(p.outcome)).length})</option>
-              ))}
+              {(Object.keys(STATE_LABEL) as StateFilter[]).map((k) => <option key={k} value={k}>{STATE_LABEL[k]}</option>)}
             </select>
           </label>
-          <label>Search ID (optional)
-            <input value={query} placeholder="e.g. ED-0042" onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          <label className="patient-select">Patient ({filtered.length} of {patients.length})
-            <select value={chosenShown ? patientId! : ''} disabled={runId == null || filtered.length === 0}
-                    onChange={(e) => { if (runId != null && e.target.value) onPatient(runId, e.target.value) }}>
-              <option value="">{filtered.length === 0 ? 'No patient matches these filters' : 'Choose a patient…'}</option>
-              {filtered.map((p) => (
-                <option key={p.patientId} value={p.patientId}>
-                  {p.patientId} · Level {p.priorityLevel} · {OUTCOME[p.outcome]}
-                  {p.outcome === 'IN_PROGRESS' ? ` · ${p.currentStage ?? ''} · ${p.minutesInEd ?? 0} min so far`
-                    : p.lengthOfStayMinutes != null ? ` · ${p.lengthOfStayMinutes} min in the ED` : ''}
-                </option>
-              ))}
-            </select>
+          <label className="patient-select">Synthetic patient ID ({filtered.length} of {patients.length} match the filters)
+            <span className="id-entry">
+              <input value={query} placeholder="Type an ID, e.g. ED-0026 or 26, then Enter" list="ed-patient-ids"
+                     onFocus={() => { choosing.current = true }} onBlur={() => { choosing.current = false }}
+                     onChange={(e) => { setQuery(e.target.value); setNotFound(null) }}
+                     onKeyDown={(e) => { if (e.key === 'Enter') openTyped() }} />
+              <button className="primary" disabled={runId == null || !query.trim()} onClick={openTyped}>Open</button>
+            </span>
+            <datalist id="ed-patient-ids">
+              {filtered.map((p) => <option key={p.patientId} value={p.patientId} />)}
+            </datalist>
           </label>
         </div>
+        {notFound && <p className="error small">{notFound}</p>}
         {patientId && !chosenShown && filtered.length > 0 && (
           <p className="muted small">The patient shown below ({patientId}) is outside these filters.</p>
         )}
