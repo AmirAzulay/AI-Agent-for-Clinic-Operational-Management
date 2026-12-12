@@ -10,4 +10,8 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     List<Alert> findByActiveTrueOrderByCreatedAtDesc();
 
     List<Alert> findByActiveTrueAndCreatedByOrderByIdAsc(com.clinicagent.clinic.model.Actor createdBy);
+
+    boolean existsByActiveTrueAndTypeAndDepartmentId(String type, Long departmentId);
+
+    boolean existsByActiveTrueAndTypeAndDepartmentIsNull(String type);
 }

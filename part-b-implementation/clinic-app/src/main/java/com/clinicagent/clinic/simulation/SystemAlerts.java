@@ -65,7 +65,7 @@ public class SystemAlerts {
             String message = "%s is %s: %d waiting, longest wait %d min.".formatted(d.getName(),
                     status == DepartmentStatus.CRITICAL ? "Critical" : "Overloaded",
                     waiting.getOrDefault(d.getId(), 0), Math.round(maxWait.getOrDefault(d.getId(), 0.0)));
-            raiseOrClear(open, DEPARTMENT_OVERLOAD, d, null, problem, severity, message, now);
+            raiseOrClear(runId, open, DEPARTMENT_OVERLOAD, d, null, problem, severity, message, now);
         }
 
         for (Medication m : medications) {
@@ -74,10 +74,10 @@ public class SystemAlerts {
             String message = m.getStock() == 0
                     ? "%s: out of stock (threshold %d).".formatted(m.getName(), m.getThreshold())
                     : "%s: %d left, below its threshold of %d.".formatted(m.getName(), m.getStock(), m.getThreshold());
-            raiseOrClear(open, MEDICATION_SHORTAGE, null, m.getName() + ":", low, severity, message, now);
+            raiseOrClear(runId, open, MEDICATION_SHORTAGE, null, m.getName() + ":", low, severity, message, now);
         }
 
-        raiseOrClear(open, MASS_CASUALTY, null, null, massCasualtyEnd != null, AlertSeverity.CRITICAL,
+        raiseOrClear(runId, open, MASS_CASUALTY, null, null, massCasualtyEnd != null, AlertSeverity.CRITICAL,
                 massCasualtyEnd == null ? "" : "Mass-casualty event: Emergency and Orthopedics flooded with injured "
                         + "patients until about " + ClinicModel.clock(massCasualtyEnd) + ".", now);
 
@@ -89,7 +89,7 @@ public class SystemAlerts {
                 boolean high = counts[0] >= WALKOUT_MIN_ARRIVALS && rate >= WALKOUT_ALERT_RATE;
                 String message = "%s: %d%% of patients walked out in the last hour (%d of %d).".formatted(
                         d.getName(), Math.round(rate * 100), counts[1], counts[0]);
-                raiseOrClear(open, HIGH_WALKOUTS, d, null, high,
+                raiseOrClear(runId, open, HIGH_WALKOUTS, d, null, high,
                         rate >= 0.4 ? AlertSeverity.CRITICAL : AlertSeverity.WARNING, message, now);
             }
         }
@@ -99,7 +99,7 @@ public class SystemAlerts {
      * Opens, updates or closes the one alert for a problem. A problem is a type plus a department,
      * or a type plus a message prefix (medications have no column of their own).
      */
-    private void raiseOrClear(List<Alert> open, String type, Department department, String messagePrefix,
+    private void raiseOrClear(long runId, List<Alert> open, String type, Department department, String messagePrefix,
                               boolean problem, AlertSeverity severity, String message, Instant now) {
         Optional<Alert> existing = open.stream()
                 .filter(a -> a.getType().equals(type))
@@ -108,7 +108,7 @@ public class SystemAlerts {
                 .filter(a -> messagePrefix == null || a.getMessage().startsWith(messagePrefix))
                 .findFirst();
         if (problem && existing.isEmpty()) {
-            alerts.save(new Alert(type, severity, department, message, Actor.SYSTEM, now));
+            alerts.save(new Alert(runId, now, type, severity, department, message, Actor.SYSTEM));
         } else if (problem) {
             // Reword only when the severity changes, so an alert does not flicker every minute.
             if (existing.get().getSeverity() != severity) existing.get().update(severity, message);

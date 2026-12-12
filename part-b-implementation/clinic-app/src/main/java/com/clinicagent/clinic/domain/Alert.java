@@ -53,6 +53,9 @@ public class Alert {
     @Column(name = "resolved_at")
     private Instant resolvedAt;
 
+    @Column(name = "run_id")
+    private Long runId;
+
     protected Alert() {
     }
 
@@ -75,6 +78,18 @@ public class Alert {
     public void update(AlertSeverity severity, String message) {
         this.severity = severity;
         this.message = message;
+    }
+
+    /** An alert raised during a simulation run, stamped with simulated time. */
+    public Alert(Long runId, Instant simNow, String type, AlertSeverity severity, Department department, String message,
+                 Actor createdBy) {
+        this(type, severity, department, message, createdBy);
+        this.runId = runId;
+        this.createdAt = simNow;
+    }
+
+    public Long getRunId() {
+        return runId;
     }
 
     @PrePersist
