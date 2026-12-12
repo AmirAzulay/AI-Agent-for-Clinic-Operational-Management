@@ -365,3 +365,14 @@ h2.spaced { margin-top: 16px; }
 .verdict-insufficient-data, .verdict-no-change { color: var(--muted); }
 fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .table td.num, .table th.num { white-space: nowrap; }
+.level { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 4px; white-space: nowrap; vertical-align: middle; }
+.level-1, .level-2 { color: var(--critical); background: var(--critical-bg); }
+.level-3 { color: var(--overloaded); background: var(--overloaded-bg); }
+.level-4, .level-5 { color: var(--normal); background: var(--normal-bg); }
+.resource-group h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; text-transform: none; }
+.resource-group:first-of-type h3 { margin-top: 4px; }
+.resources { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+.resource-name { font-weight: 600; }
+.resource-state { margin-top: 2px; }
+.resource-patient { margin: 4px 0; }
+.chip .level { font-size: 10px; padding: 0 4px; }

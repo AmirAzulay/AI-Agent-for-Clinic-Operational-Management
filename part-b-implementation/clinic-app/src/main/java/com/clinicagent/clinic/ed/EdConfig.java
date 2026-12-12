@@ -64,7 +64,12 @@ public record EdConfig(
     public record Level(int level, double share, double diagnosticsShare, double admitShare, Range patienceMinutes) {
     }
 
-    public record Staff(String id, String name, List<String> qualifications) {
+    /** A synthetic staff member. role is the job title shown in the UI, e.g. "Nurse" (optional). */
+    public record Staff(String id, String name, String role, List<String> qualifications) {
+        /** "Nurse Daniel Katz (RN-1)", or the name alone when no role is set. */
+        public String label() {
+            return (role == null ? name : role + " " + name) + " (" + id + ")";
+        }
     }
 
     public record Station(String id, String name, String type, Boolean open, Boolean standby) {
@@ -105,6 +110,14 @@ public record EdConfig(
     /** Minutes from the start of the simulated day to a clock time such as "14:00". */
     public int minuteOf(String clockTime) {
         return (int) java.time.Duration.between(clock.startTime(), LocalTime.parse(clockTime)).toMinutes();
+    }
+
+    /** Full display name of a staff member or station: "Nurse Daniel Katz (RN-1)", "Exam bay 1 (EX-1)". */
+    public String who(String id) {
+        if (id == null) return null;
+        for (Staff s : staff) if (s.id().equals(id)) return s.label();
+        for (Station s : stations) if (s.id().equals(id)) return s.name() + " (" + id + ")";
+        return id;
     }
 
     public StageDef stage(String code) {

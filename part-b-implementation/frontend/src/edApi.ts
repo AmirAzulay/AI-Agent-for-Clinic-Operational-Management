@@ -20,7 +20,8 @@ export interface Counts { arrived: number; completed: number; discharged: number
 export interface StageFlow { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; waiting: number
   inProgress: number; oldestWaitMinutes: number | null; averageWaitMinutes: number | null; mainReason: string | null }
 export interface ResourceFlow { id: string; name: string; kind: 'STAFF' | 'STATION'; qualifications: string[]; type: string | null
-  standby: boolean; state: 'FREE' | 'BUSY' | 'BUSY_THEN_OFF' | 'OFF_SHIFT' | 'CLOSED'; busyWith: string | null; utilisationPercent: number }
+  standby: boolean; state: 'FREE' | 'BUSY' | 'BUSY_THEN_OFF' | 'OFF_SHIFT' | 'CLOSED'; busyWith: string | null; utilisationPercent: number
+  role: string; busyPatient: string | null; busyPatientLevel: number | null; busyStageLabel: string | null }
 export interface Flow { now: Time; horizonMinute: number; finished: boolean; counts: Counts; stages: StageFlow[]
   resources: ResourceFlow[]; bottleneck: { stage: string; label: string; explanation: string } | null
   openExceptions: string[]; decisions: EdEvent[] }
@@ -37,7 +38,8 @@ export interface PatientRow { patientId: string; priorityLevel: number; outcome:
 
 export interface JourneyStage { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; status: string
   prerequisites: string[]; readyAt: Time | null; startedAt: Time | null; endedAt: Time | null
-  waitMinutes: number | null; serviceMinutes: number | null; staffId: string | null; stationId: string | null; delayReason: string | null }
+  waitMinutes: number | null; serviceMinutes: number | null; staffId: string | null; stationId: string | null; delayReason: string | null
+  staffName: string | null; stationName: string | null }
 export interface AreaTime { area: string; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number; stages: number }
 export interface Journey {
   patientId: string; priorityLevel: number; pathway: string | null; pathwayLabel: string; outcome: string

@@ -37,7 +37,7 @@ public final class EdViews {
     public record JourneyStage(String stage, String label, String area, String kind, String status,
                                List<String> prerequisites, Time readyAt, Time startedAt, Time endedAt,
                                Integer waitMinutes, Integer serviceMinutes, String staffId, String stationId,
-                               String delayReason) {
+                               String delayReason, String staffName, String stationName) {
     }
 
     /** Time a patient spent in one area: waiting for it, being served, and waiting for results or a bed. */
@@ -85,7 +85,7 @@ public final class EdViews {
             stages.add(new JourneyStage(s.stage(), def.label(), def.area(), def.kind().name(), s.status().name(),
                     s.prerequisites(), time(s.readyMinute(), clock), time(s.startedMinute(), clock),
                     time(s.endedMinute(), clock), isDelay ? null : waited, served, s.staffId(), s.stationId(),
-                    s.delayReason()));
+                    s.delayReason(), config.who(s.staffId()), config.who(s.stationId())));
         }
         List<AreaTime> byArea = areas.entrySet().stream()
                 .map(e -> new AreaTime(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2], e.getValue()[3])).toList();
@@ -173,9 +173,16 @@ public final class EdViews {
                             Integer oldestWaitMinutes, Double averageWaitMinutes, String mainReason) {
     }
 
+    /**
+     * One staff member or station. name is the full display name, role the group it is shown under,
+     * busyPatient / busyPatientLevel / busyStageLabel describe the patient in hand.
+     */
     public record ResourceFlow(String id, String name, String kind, List<String> qualifications, String type,
-                               boolean standby, String state, String busyWith, int utilisationPercent) {
+                               boolean standby, String state, String busyWith, int utilisationPercent,
+                               String role, String busyPatient, Integer busyPatientLevel, String busyStageLabel) {
     }
+
+    private static final Map<String, String> STATION_GROUP = Map.of("EXAM_BAY", "Exam bay", "XRAY_ROOM", "X-ray room");
 
     public record Bottleneck(String stage, String label, String explanation) {
     }
@@ -220,11 +227,25 @@ public final class EdViews {
             }
         }
         int elapsed = Math.max(1, nowMinute);
-        List<ResourceFlow> resourceFlows = resources.stream().map(r -> new ResourceFlow(r.id(), r.name(),
-                r.staff() ? "STAFF" : "STATION", r.qualifications(), r.type(), r.standby(),
-                !r.available() ? (r.staff() ? "OFF_SHIFT" : "CLOSED") : r.busyPatient() != null ? (r.goingOff() ? "BUSY_THEN_OFF" : "BUSY") : "FREE",
-                r.busyPatient() == null ? null : r.busyPatient() + " · " + config.stage(r.busyStage()).label(),
-                (int) Math.round(100.0 * r.busyMinutes() / elapsed))).toList();
+        Map<String, Integer> levels = records.patients().stream()
+                .collect(Collectors.toMap(PatientRecord::patientId, PatientRecord::level, (a, b) -> a));
+        Map<String, EdConfig.Staff> staffById = config.staff().stream()
+                .collect(Collectors.toMap(EdConfig.Staff::id, s -> s));
+        Map<String, EdConfig.Station> stationById = config.stations().stream()
+                .collect(Collectors.toMap(EdConfig.Station::id, s -> s));
+        List<ResourceFlow> resourceFlows = resources.stream().map(r -> {
+            EdConfig.Staff person = staffById.get(r.id());
+            EdConfig.Station station = stationById.get(r.id());
+            String name = person != null ? person.name() : station != null ? station.name() : r.id();
+            String role = person != null ? (person.role() == null ? "Staff" : person.role())
+                    : STATION_GROUP.getOrDefault(r.type(), r.type());
+            String stageLabel = r.busyStage() == null ? null : config.stage(r.busyStage()).label();
+            return new ResourceFlow(r.id(), name, r.staff() ? "STAFF" : "STATION", r.qualifications(), r.type(), r.standby(),
+                    !r.available() ? (r.staff() ? "OFF_SHIFT" : "CLOSED") : r.busyPatient() != null ? (r.goingOff() ? "BUSY_THEN_OFF" : "BUSY") : "FREE",
+                    r.busyPatient() == null ? null : r.busyPatient() + " · " + stageLabel,
+                    (int) Math.round(100.0 * r.busyMinutes() / elapsed),
+                    role, r.busyPatient(), r.busyPatient() == null ? null : levels.get(r.busyPatient()), stageLabel);
+        }).toList();
         List<EventRecord> decisions = records.events().stream().filter(e -> DECISION_EVENTS.contains(e.type()))
                 .sorted(Comparator.comparingInt(EventRecord::minute).reversed()).limit(30).toList();
         return new Flow(new Time(nowMinute, clock.apply(nowMinute)), config.clock().horizonMinutes(), finished,

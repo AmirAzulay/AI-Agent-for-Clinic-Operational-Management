@@ -100,7 +100,7 @@ class EdSimulatorTest {
 
         PatientRecord b = patient(r, "B");
         assertThat(stage(r, "B", "REGISTRATION").waitMinutes()).isEqualTo(3);
-        assertThat(stage(r, "B", "REGISTRATION").delayReason()).contains("all 1 REGISTRATION-qualified staff busy (CLK on REGISTRATION)");
+        assertThat(stage(r, "B", "REGISTRATION").delayReason()).contains("all 1 REGISTRATION-qualified staff busy: Clerk (CLK) with A on Registration");
         assertThat(b.triageStartMinute() - b.arrivalMinute()).isEqualTo(8);
         assertThat(stage(r, "B", "FIRST_ASSESSMENT").readyMinute()).isEqualTo(15);
         assertThat(stage(r, "B", "FIRST_ASSESSMENT").startedMinute()).isEqualTo(20);

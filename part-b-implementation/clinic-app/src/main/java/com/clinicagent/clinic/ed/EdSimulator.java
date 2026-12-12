@@ -163,10 +163,10 @@ public final class EdSimulator {
         this.policy = policy;
         this.horizon = config.clock().horizonMinutes();
         for (EdConfig.Staff s : config.staff()) {
-            resources.put(s.id(), new Res(s.id(), s.name(), true, List.copyOf(s.qualifications()), null, false, true));
+            resources.put(s.id(), new Res(s.id(), s.label(), true, List.copyOf(s.qualifications()), null, false, true));
         }
         for (EdConfig.Station s : config.stations()) {
-            resources.put(s.id(), new Res(s.id(), s.name(), false, List.of(), s.type(), s.isStandby(), s.initiallyOpen()));
+            resources.put(s.id(), new Res(s.id(), config.who(s.id()), false, List.of(), s.type(), s.isStandby(), s.initiallyOpen()));
         }
         for (PatientInput p : inputs.patients()) {
             push(new Ev(p.arrivalMinute(), 0, EvType.ARRIVAL, p, null, null, null, false, null));
@@ -528,12 +528,13 @@ public final class EdSimulator {
                     .filter(r -> r.staff && r.qualifications.contains(def.qualification())).toList();
             List<Res> onShift = eligible.stream().filter(r -> r.available).toList();
             if (onShift.isEmpty()) {
-                reasons.add("no %s-qualified staff on shift (%s unavailable); no eligible alternative".formatted(
+                reasons.add("no %s-qualified staff on shift (unavailable: %s); no eligible alternative".formatted(
                         def.qualification(), ids(eligible)));
             } else {
-                reasons.add("all %d %s-qualified staff busy (%s)".formatted(onShift.size(), def.qualification(),
-                        onShift.stream().map(r -> r.id + (r.busyStage == null ? "" : " on " + r.busyStage.code))
-                                .collect(Collectors.joining(", "))));
+                reasons.add("all %d %s-qualified staff busy: %s".formatted(onShift.size(), def.qualification(),
+                        onShift.stream().map(r -> r.name + (r.busyStage == null ? ""
+                                        : " with " + r.busyWith.in.id() + " on " + config.stage(r.busyStage.code).label()))
+                                .collect(Collectors.joining("; "))));
             }
         }
         if (noStation) {
@@ -542,13 +543,13 @@ public final class EdSimulator {
             List<Res> closedStandby = ofType.stream().filter(r -> !r.available && r.standby).toList();
             String standby = closedStandby.isEmpty() ? "" : "; standby " + ids(closedStandby) + " closed";
             reasons.add(open.isEmpty() ? "no %s open%s".formatted(def.stationType(), standby)
-                    : "all %d open %s busy (%s)%s".formatted(open.size(), def.stationType(), ids(open), standby));
+                    : "all %d open %s busy: %s%s".formatted(open.size(), def.stationType(), ids(open), standby));
         }
         return String.join("; ", reasons);
     }
 
     private static String ids(List<Res> list) {
-        return list.stream().map(r -> r.id).collect(Collectors.joining(", "));
+        return list.stream().map(r -> r.name).collect(Collectors.joining(", "));
     }
 
     private void walkouts() {

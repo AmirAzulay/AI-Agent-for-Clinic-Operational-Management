@@ -33,15 +33,16 @@ levels:
 
 # Staff and their qualifications. A stage can only be done by someone with its qualification.
 staff:
-  - { id: CLK-1, name: Registration clerk 1, qualifications: [REGISTRATION] }
-  - { id: RN-1,  name: Nurse 1,              qualifications: [TRIAGE, NURSING] }
-  - { id: RN-2,  name: Nurse 2,              qualifications: [TRIAGE, NURSING] }
-  - { id: RN-3,  name: Nurse 3,              qualifications: [NURSING] }
-  - { id: MD-1,  name: Physician 1,          qualifications: [PHYSICIAN] }
-  - { id: MD-2,  name: Physician 2,          qualifications: [PHYSICIAN] }
-  - { id: RAD-1, name: Radiographer 1,       qualifications: [RADIOGRAPHY] }
-  - { id: RAD-2, name: Radiographer 2,       qualifications: [RADIOGRAPHY] }
-  - { id: PT-1,  name: Porter 1,             qualifications: [TRANSPORT] }
+  # Names are generated for the demonstration; they are not real people.
+  - { id: CLK-1, name: Maya Rosen,      role: Registration clerk, qualifications: [REGISTRATION] }
+  - { id: RN-1,  name: Daniel Katz,     role: Nurse,              qualifications: [TRIAGE, NURSING] }
+  - { id: RN-2,  name: Noa Ben-David,   role: Nurse,              qualifications: [TRIAGE, NURSING] }
+  - { id: RN-3,  name: Yael Mizrahi,    role: Nurse,              qualifications: [NURSING] }
+  - { id: MD-1,  name: Dr. Omar Haddad, role: Physician,          qualifications: [PHYSICIAN] }
+  - { id: MD-2,  name: Dr. Tamar Shapiro, role: Physician,        qualifications: [PHYSICIAN] }
+  - { id: RAD-1, name: Eitan Levi,      role: Radiographer,       qualifications: [RADIOGRAPHY] }
+  - { id: RAD-2, name: Lina Nasser,     role: Radiographer,       qualifications: [RADIOGRAPHY] }
+  - { id: PT-1,  name: Avi Peretz,      role: Porter,             qualifications: [TRANSPORT] }
 
 # Rooms and equipment. X-ray is the constrained diagnostics resource: one room open, one standby
 # room that only an authorized action may open (and only while an eligible radiographer is free).

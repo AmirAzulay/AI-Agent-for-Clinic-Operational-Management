@@ -84,6 +84,13 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
 
 type Guard = <T>(action: () => Promise<T>) => Promise<T | undefined>
 
+/** The synthetic priority level of a patient, 1 = most urgent. Not a clinical triage scale. */
+export function LevelBadge({ level }: { level: number | null | undefined }) {
+  if (level == null) return null
+  const word = level <= 2 ? 'most urgent' : level === 3 ? 'urgent' : 'less urgent'
+  return <span className={`level level-${level}`} title={`Synthetic priority level ${level} of 5 (1 = most urgent)`}>Level {level} · {word}</span>
+}
+
 // ---------------------------------------------------------------------------------------------- flow
 
 function FlowView({ token, isManager, status, guard, reload, onPatient }: {
@@ -173,16 +180,28 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
             <section className="card" aria-label="Resources">
               <h2>Staff and stations</h2>
               {flow.resources.length === 0 && <p className="muted">Resource states are shown while a run is going.</p>}
-              <ul className="resources">
-                {flow.resources.map((r) => (
-                  <li key={r.id} className={`resource state-${r.state.toLowerCase()}`}
-                      title={`${r.name}${r.qualifications.length ? ' · ' + r.qualifications.join(', ') : ''} · busy ${r.utilisationPercent}% of the run so far`}>
-                    <strong>{r.id}</strong> <span className="small">{RESOURCE_STATE[r.state]}{r.standby ? ' · standby' : ''}</span>
-                    {r.busyWith && <div className="small">{r.busyWith}</div>}
-                    <div className="muted small">{r.utilisationPercent}% busy</div>
-                  </li>
-                ))}
-              </ul>
+              {groupByRole(flow.resources).map(([role, list]) => (
+                <div key={role} className="resource-group">
+                  <h3>{plural(role, list.length)}</h3>
+                  <ul className="resources">
+                    {list.map((r) => (
+                      <li key={r.id} className={`resource state-${r.state.toLowerCase()}`}
+                          title={r.qualifications.length ? 'Qualified for: ' + r.qualifications.join(', ').toLowerCase() : undefined}>
+                        <div className="resource-name">{r.name}</div>
+                        <div className="muted small">{r.role} · {r.id}</div>
+                        <div className="small resource-state">{RESOURCE_STATE[r.state]}{r.standby ? ' (standby room)' : ''}</div>
+                        {r.busyPatient && (
+                          <div className="small resource-patient">
+                            With patient <strong>{r.busyPatient}</strong> <LevelBadge level={r.busyPatientLevel} />
+                            <div>Stage: {r.busyStageLabel}</div>
+                          </div>
+                        )}
+                        <div className="muted small">Busy {r.utilisationPercent}% of the run so far</div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
               {isManager && status?.running && <AvailabilityControl flow={flow} busy={busy}
                 onChange={(id, available, reason) => act(() => edApi.availability(token, id, available, reason),
                   (r) => setNotice((r as { message: string }).message))} />}
@@ -217,7 +236,17 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
 }
 
 const RESOURCE_STATE: Record<string, string> = {
-  FREE: 'free', BUSY: 'busy', BUSY_THEN_OFF: 'busy, then off', OFF_SHIFT: 'off shift', CLOSED: 'closed',
+  FREE: 'Free', BUSY: 'Busy', BUSY_THEN_OFF: 'Busy, goes off after this patient', OFF_SHIFT: 'Off shift', CLOSED: 'Closed',
+}
+
+function groupByRole(resources: Flow['resources']): [string, Flow['resources']][] {
+  const groups = new Map<string, Flow['resources']>()
+  for (const r of resources) groups.set(r.role, [...(groups.get(r.role) ?? []), r])
+  return [...groups.entries()]
+}
+
+function plural(role: string, n: number) {
+  return n === 1 ? role : `${role}s`
 }
 
 const DECISION_LABEL: Record<string, string> = {
@@ -306,12 +335,12 @@ function AvailabilityControl({ flow, busy, onChange }: {
       <label className="inline">Change availability
         <select value={id} onChange={(e) => setId(e.target.value)}>
           <option value="">choose…</option>
-          {flow.resources.map((x) => <option key={x.id} value={x.id}>{x.id} ({RESOURCE_STATE[x.state]})</option>)}
+          {flow.resources.map((x) => <option key={x.id} value={x.id}>{x.name}, {x.role} ({x.id}) – {RESOURCE_STATE[x.state].toLowerCase()}</option>)}
         </select>
       </label>
       {r && (
         <button disabled={busy} onClick={() => {
-          const reason = window.prompt(`Reason for marking ${r.id} ${off ? 'available' : 'unavailable'}:`, off ? 'Back on shift' : 'Called away')
+          const reason = window.prompt(`Reason for marking ${r.name} (${r.id}) ${off ? 'available' : 'unavailable'}:`, off ? 'Back on shift' : 'Called away')
           if (reason) onChange(r.id, !!off, reason)
         }}>{off ? 'Mark available' : 'Mark unavailable'}</button>
       )}
@@ -336,12 +365,12 @@ function RecentPatients({ token, runId, guard, live, onPatient }: {
       <h2>Patients in the ED, longest first <span className="muted small">click one for the journey</span></h2>
       {inEd.length === 0 ? <p className="muted">Nobody in the ED.</p> : (
         <table className="table">
-          <thead><tr><th>Patient</th><th>Level</th><th>Arrived</th><th>Now</th><th className="num">Time in ED</th></tr></thead>
+          <thead><tr><th>Patient</th><th>Synthetic priority</th><th>Arrived</th><th>Now</th><th className="num">Time in ED</th></tr></thead>
           <tbody>
             {inEd.map((p) => (
               <tr key={p.patientId}>
                 <td><button className="link" onClick={() => onPatient(runId, p.patientId)}>{p.patientId}</button></td>
-                <td>{p.priorityLevel}</td><td>{p.arrivedAt.clock}</td><td>{p.currentStage ?? '—'}</td>
+                <td><LevelBadge level={p.priorityLevel} /></td><td>{p.arrivedAt.clock}</td><td>{p.currentStage ?? '—'}</td>
                 <td className="num">{minutes(p.minutesInEd)}</td>
               </tr>
             ))}
@@ -423,7 +452,7 @@ function JourneyView({ token, status, guard, link, onPatient }: {
             {matches.map((p) => (
               <button key={p.patientId} className={`chip outcome-${p.outcome.toLowerCase()} ${p.patientId === patientId ? 'active' : ''}`}
                       onClick={() => onPatient(runId, p.patientId)} title={`${OUTCOME[p.outcome]} · level ${p.priorityLevel}`}>
-                {p.patientId}
+                {p.patientId} <LevelBadge level={p.priorityLevel} />
               </button>
             ))}
             {patients.length > matches.length && <span className="muted small">{patients.length - matches.length} more; type to filter</span>}
@@ -446,7 +475,8 @@ function JourneyDetail({ journey: j }: { journey: Journey }) {
     <>
       <section className="card" aria-label="Journey summary">
         <h2>{j.patientId} <span className={`badge outcome-${j.outcome.toLowerCase()}`}>{OUTCOME[j.outcome]}</span>
-          <span className="muted small"> · synthetic priority level {j.priorityLevel} · route: {j.pathwayLabel}</span></h2>
+           <LevelBadge level={j.priorityLevel} />
+          <span className="muted small"> · route: {j.pathwayLabel}</span></h2>
         <div className="stats-row">
           <StatCard label={j.lengthOfStayMinutes != null ? 'Total time in the ED' : j.outcome === 'WALKED_OUT' ? 'Time before walking out' : 'Time in the ED so far'}
                     value={minutes(j.lengthOfStayMinutes ?? j.minutesInEdSoFar)} />
@@ -523,7 +553,8 @@ function JourneyDetail({ journey: j }: { journey: Journey }) {
                 <td>{s.readyAt?.clock ?? '—'}</td><td>{s.startedAt?.clock ?? '—'}</td><td>{s.endedAt?.clock ?? '—'}</td>
                 <td className="num">{s.kind === 'DELAY' ? '—' : minutes(s.waitMinutes)}</td>
                 <td className="num">{minutes(s.serviceMinutes)}</td>
-                <td className="small">{[s.staffId, s.stationId].filter(Boolean).join(' · ') || (s.kind === 'DELAY' ? 'no staff' : '—')}</td>
+                <td className="small">{[s.staffName ?? s.staffId, s.stationName ?? s.stationId].filter(Boolean).map((x) => <div key={x}>{x}</div>)}
+                  {!s.staffId && !s.stationId && (s.kind === 'DELAY' ? 'No staff needed' : '—')}</td>
                 <td className="small">{s.delayReason ?? ''}</td>
               </tr>
             ))}
