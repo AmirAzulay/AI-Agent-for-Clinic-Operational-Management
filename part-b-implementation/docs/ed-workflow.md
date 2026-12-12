@@ -22,11 +22,14 @@ discharge or inpatient transfer. Priority, workflow gates and resource limits mu
 | Live runs, persistence, HTTP API (`/api/ed/**`) | `ed/EdService.java`, `ed/EdController.java` |
 | Tables: `ed_runs`, `ed_patients`, `ed_stage_records`, `ed_events`, `ed_comparisons` | `db/migration/V9__ed_workflow.sql` |
 | Agent tools (MCP): live `get_ed_state`, `open_ed_station`, `suggest_ed_action`; history `list_ed_runs`, `get_ed_run_metrics`, `get_ed_patient_journey`, `get_ed_comparison`; conclusions `write_ed_finding` | `agent/EdToolService.java`, `agent/McpClinicTools.java`, `ed/EdFindings.java`, `db/migration/V10__ed_agent_findings.sql` |
-| Dashboard tab "ED workflow": Live flow, Patient journey, Run comparison | `frontend/src/EdView.tsx`, `frontend/src/edApi.ts` |
-| Tests | `ed/EdSimulatorTest.java` (10, pure), `ed/EdApiTest.java` (6, PostgreSQL + HTTP) |
+| Mirrored day: run B plays run A's patients under another policy, side by side | `ed/EdService.java`, `ed/EdRunPair.java`, `db/migration/V12__ed_mirror_runs.sql` |
+| AI agent loop on run B (Claude API, off unless enabled and paid for) | `agent/EdAgentLoop.java`, `agent/AnthropicEdAgentBrain.java`, `agent/EdAgentBrain.java`, `ed/EdAgentHook.java`, `db/migration/V13__ed_agent_calls.sql` |
+| Dashboard tab "ED workflow": Live flow (one run, or A and B side by side), Patient journey, Run summary, Two runs side by side, Policy comparison | `frontend/src/EdView.tsx`, `frontend/src/edApi.ts` |
+| Tests | `ed/EdSimulatorTest.java` (13, pure), `ed/EdApiTest.java` (11, PostgreSQL + HTTP), `agent/EdAgentLoopTest.java` (2, fake model) |
 
 The stack, database, migrations tool, auth, roles and UI patterns are the existing ones. No framework,
-database provider, hosting service or infrastructure was added. Journeys live in PostgreSQL tables rather
+database provider, hosting service or infrastructure was added. The one new library is the official
+Anthropic Java SDK (`com.anthropic:anthropic-java`), used only by the AI agent loop below. Journeys live in PostgreSQL tables rather
 than a search index, because the brief rules out new infrastructure.
 
 ### The modelled workflow
@@ -108,7 +111,69 @@ Each Smart order choice is logged as a `ROUTED` event (actor `SMART_ORDER`), wit
 the patient's journey.
 
 The built-in advisor is deterministic (no LLM). Each congestion episode at X-ray produces either one
-suggestion, or one record that opening is blocked and why.
+suggestion, or one record that opening is blocked and why. It is the "no AI" baseline: a fixed rule the
+AI agent has to beat to be worth paying for.
+
+### Mirrored day: run A (regular day) vs run B (Smart ED)
+
+One start can play two runs of the same day. Run B gets the same seed, traffic and configuration as run A,
+so it has **exactly the same synthetic patients** (same arrivals, levels, routes, durations and patience).
+Both runs advance together, minute by minute, and both are stored when the day ends or is stopped.
+`ed_runs.mirror_of` links B to A; deleting A deletes B.
+
+| | Run A, "Regular day" | Run B, "Smart ED" |
+|---|---|---|
+| Default settings | Sequential diagnostics, advisor off | Smart order, advisor off |
+| Manager and agent actions (open a station, route, suggest) | never: nobody intervenes | yes: every action goes to run B |
+| Staff availability changes (scheduled, or a manager marking someone away) | yes | yes, the same change, so the two days stay comparable |
+| AI agent | never | only if turned on (below) |
+
+Any difference between A and B therefore comes from B's policy and from the actions taken in B.
+
+The Live flow tab shows both dashboards side by side under an improvement bar (B − A, green when B is
+better). It covers completed patients, walkouts, patients still in the ED, average time in the ED, waiting,
+time to first clinician, staff hours on duty, the busy share of those hours, and staff hours per completed
+patient. "Two runs side by side" has the full detail:
+- totals;
+- patients completed by 12:00, 16:00, 20:00 and 24:00;
+- staff and rooms used per role: hours on duty, hours busy with patients, busy share, hours each room was open;
+- per stage and per patient differences;
+- every action taken in each run.
+
+Start one from the API with `mirrorDiagnostics` / `mirrorAdvisor` on `POST /api/ed/runs`.
+
+### The AI agent loop (Claude API; off unless you decide to pay for it)
+
+An in-backend agent loop can act on run B while it plays. It uses the official Java SDK with
+`claude-haiku-5-5` at low effort. The backend runs every tool call through the same checks as a
+manager's action. The agent has three tools: `open_ed_station`, `route_ed_patient` and
+`suggest_ed_action`. It cannot assign urgency, order or skip tests, or move a patient past a gate.
+
+**When it wakes.** It wakes only when 3 or more patients wait for one station, or someone has waited 60+
+minutes for a first clinician. Even then, at most once every 45 simulated minutes and 20 times a run. Each
+wake sends a short text state (about a thousand tokens) and allows at most 4 model turns. The simulated
+clock pauses while it decides, so its thinking time costs the day nothing. Each wake appears in run B's
+timeline (`AGENT_WAKE`) with its trigger, what it did and what it cost. Its actions are in `ai_actions`, as
+for any agent call.
+
+**It runs only when all of these hold:**
+1. The server is started with `ED_AGENT_LLM_ENABLED=true` (default `false`).
+2. `ANTHROPIC_API_KEY` is set on the server.
+3. A run is going, and a manager turns the agent on in run B's panel and confirms the cost dialog
+   (`PUT /api/ed/agent` with `on: true, confirmCost: true`; other roles get 403).
+
+It is **off again on every new run and after Restart**. It never runs in comparisons, replays or tests;
+the tests use a scripted fake model.
+
+**Spending caps.** Every wake is written to `ed_agent_calls` with its tokens and cost (Haiku 5.5:
+$0.10 / $0.50 per million input / output tokens). The agent stops at **$0.05 per run** and
+**$0.50 per day**, and the panel shows the spend live. Before each model turn the loop checks that one
+more turn fits the budget, and stops early if it does not.
+
+What to expect: a congested day with the agent on costs about 1–3 cents.
+
+To test it fairly, play the same seeds twice: run B with Smart order alone, and run B with Smart order
+plus the agent. Repeat on 3–5 seeds. The agent is worth paying for only if it beats the free rules.
 
 ## How to run
 
@@ -117,13 +182,14 @@ Use only a local database. `docker compose` starts a local PostgreSQL. Don't poi
 ```bash
 cd part-b-implementation
 docker compose up -d postgres                       # local PostgreSQL on 5432
-./mvnw -pl clinic-app spring-boot:run               # backend on 8080, applies V1–V9 locally
+./mvnw -pl clinic-app spring-boot:run               # backend on 8080, applies V1–V13 locally
 cd frontend && npm install && npm run dev           # dashboard on http://localhost:5173
 ```
 
 Log in as `manager@clinic.local` / `manager123` and open **ED workflow**:
 
-1. **Live flow**: pick traffic, policy, advisor mode and speed, then *Start ED run*. Step with *+30 min*
+1. **Live flow**: pick traffic, run A's policy and advisor, and speed. With *Mirror* on (the default)
+   also pick run B's policy, then *Start runs A and B*. Step with *+30 min*
    or *+2 h*, or let the clock run. You see stage counts, waits, resource states and utilisation, the
    current bottleneck and why, and every suggestion, action, rejection and exception with its reason.
    *Apply* re-runs the backend checks.
@@ -144,6 +210,8 @@ Log in as `manager@clinic.local` / `manager123` and open **ED workflow**:
 | Live run | header row at start; patients, stages and events written in one transaction when it stops or reaches 24:00 | about 0.2–0.3 MB per day (~70 patients) |
 | Comparison | request + report (JSON) and one header row per run | a few KB per comparison |
 | Agent calls | one `ai_actions` row per call, written immediately | small |
+| AI agent wakes | one `ed_agent_calls` row per wake (tokens, cost, note) | small |
+| Mirrored day | run B is a second live run, stored like run A | twice a live run |
 
 During a live run, the patients, stages and events are held in the backend's memory. The dashboard and
 the agent's `get_ed_state` read them from there. If the backend stops mid-run, that run is marked
@@ -155,8 +223,8 @@ Tests (Docker must be running for Testcontainers):
 
 ```bash
 cd part-b-implementation
-./mvnw -B -pl clinic-app test                                   # all 103 backend tests
-./mvnw -B -pl clinic-app test -Dtest='EdSimulatorTest,EdApiTest'   # the 16 ED tests
+./mvnw -B -pl clinic-app test                                   # all 113 backend tests
+./mvnw -B -pl clinic-app test -Dtest='EdSimulatorTest,EdApiTest,EdAgentLoopTest'   # the 26 ED tests (no Claude calls)
 cd frontend && npm run build                                    # type-check + build
 ```
 
