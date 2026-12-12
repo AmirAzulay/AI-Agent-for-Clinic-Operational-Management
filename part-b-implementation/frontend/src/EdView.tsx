@@ -411,13 +411,34 @@ const STATUS_LABEL: Record<string, string> = {
   DONE: 'done', IN_SERVICE: 'in progress', WAITING: 'waiting', PENDING: 'blocked by gate', CANCELLED: 'cancelled',
 }
 
+type SeverityFilter = 'ALL' | 'URGENT_MOST' | 'URGENT' | 'LESS' | 'L1' | 'L2' | 'L3' | 'L4' | 'L5'
+const SEVERITY_LABEL: Record<SeverityFilter, string> = {
+  ALL: 'All levels', URGENT_MOST: 'Most urgent (levels 1–2)', URGENT: 'Urgent (level 3)', LESS: 'Less urgent (levels 4–5)',
+  L1: 'Level 1 only', L2: 'Level 2 only', L3: 'Level 3 only', L4: 'Level 4 only', L5: 'Level 5 only',
+}
+const SEVERITY_FILTER: Record<Exclude<SeverityFilter, 'ALL'>, number[]> = {
+  URGENT_MOST: [1, 2], URGENT: [3], LESS: [4, 5], L1: [1], L2: [2], L3: [3], L4: [4], L5: [5],
+}
+type StateFilter = 'ALL' | 'COMPLETED' | 'DISCHARGED' | 'ADMITTED' | 'IN_PROGRESS' | 'WALKED_OUT'
+const STATE_LABEL: Record<StateFilter, string> = {
+  ALL: 'All patients', COMPLETED: 'Completed (discharged or admitted)', DISCHARGED: 'Completed: discharged',
+  ADMITTED: 'Completed: transferred to inpatient care', IN_PROGRESS: 'Not completed: still in the ED',
+  WALKED_OUT: 'Not completed: walked out',
+}
+const STATE_FILTER: Record<Exclude<StateFilter, 'ALL'>, string[]> = {
+  COMPLETED: ['DISCHARGED', 'ADMITTED'], DISCHARGED: ['DISCHARGED'], ADMITTED: ['ADMITTED'],
+  IN_PROGRESS: ['IN_PROGRESS'], WALKED_OUT: ['WALKED_OUT'],
+}
+
 function JourneyView({ token, status, guard, link, onPatient }: {
   token: string; status: EdStatus | null; guard: Guard; link: { runId: number; patientId: string } | null
   onPatient: (runId: number, patientId: string) => void
 }) {
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [runId, setRunId] = useState<number | null>(link?.runId ?? status?.runId ?? null)
-  const [query, setQuery] = useState(link?.patientId ?? '')
+  const [query, setQuery] = useState('')
+  const [severity, setSeverity] = useState<SeverityFilter>('ALL')
+  const [state, setState] = useState<StateFilter>('ALL')
   const [patients, setPatients] = useState<PatientRow[]>([])
   const [journey, setJourney] = useState<Journey | null>(null)
   const [metrics, setMetrics] = useState<MetricsView | null>(null)
@@ -431,7 +452,7 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   const linkRun = link?.runId
   const linkPatient = link?.patientId
   useEffect(() => {
-    if (linkRun != null && linkPatient) { setRunId(linkRun); setQuery(linkPatient) }
+    if (linkRun != null && linkPatient) setRunId(linkRun)
   }, [linkRun, linkPatient])
 
   useEffect(() => {
@@ -448,21 +469,22 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   }, [guard, token, runId, patientId, liveRun])
 
   const q = query.trim().toUpperCase()
-  const filtered = patients.filter((p) => !q || p.patientId.toUpperCase().includes(q))
-  const noMatch = q !== '' && filtered.length === 0
-  // Nothing matches: show the default list rather than nothing.
-  const matches = (noMatch ? patients : filtered).slice(0, 40)
+  const filtered = patients.filter((p) =>
+    (!q || p.patientId.toUpperCase().includes(q))
+    && (severity === 'ALL' || SEVERITY_FILTER[severity].includes(p.priorityLevel))
+    && (state === 'ALL' || STATE_FILTER[state].includes(p.outcome)))
   const runOptions = [...runs]
   if (status?.runId && !runs.some((r) => r.id === status.runId)) {
     runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
       policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0 })
   }
+  const chosenShown = patientId != null && filtered.some((p) => p.patientId === patientId)
 
   return (
     <>
       <section className="card simulation" aria-label="Find a patient">
         <h2>Find a patient journey</h2>
-        <div className="simulation-controls">
+        <div className="simulation-controls journey-filters">
           <label>Run
             <select value={runId ?? ''} onChange={(e) => { setRunId(Number(e.target.value)); setJourney(null) }}>
               {runOptions.map((r) => (
@@ -472,22 +494,41 @@ function JourneyView({ token, status, guard, link, onPatient }: {
               ))}
             </select>
           </label>
-          <label>Synthetic patient ID
-            <input value={query} placeholder="e.g. ED-0042" onChange={(e) => setQuery(e.target.value)}
-                   onKeyDown={(e) => { if (e.key === 'Enter' && runId != null && matches[0]) onPatient(runId, matches[0].patientId) }} />
+          <label>Severity (synthetic priority)
+            <select value={severity} onChange={(e) => setSeverity(e.target.value as SeverityFilter)}>
+              {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => (
+                <option key={k} value={k}>{SEVERITY_LABEL[k]} ({k === 'ALL' ? patients.length
+                  : patients.filter((p) => SEVERITY_FILTER[k].includes(p.priorityLevel)).length})</option>
+              ))}
+            </select>
+          </label>
+          <label>Status
+            <select value={state} onChange={(e) => setState(e.target.value as StateFilter)}>
+              {(Object.keys(STATE_LABEL) as StateFilter[]).map((k) => (
+                <option key={k} value={k}>{STATE_LABEL[k]} ({k === 'ALL' ? patients.length
+                  : patients.filter((p) => STATE_FILTER[k].includes(p.outcome)).length})</option>
+              ))}
+            </select>
+          </label>
+          <label>Search ID (optional)
+            <input value={query} placeholder="e.g. ED-0042" onChange={(e) => setQuery(e.target.value)} />
+          </label>
+          <label className="patient-select">Patient ({filtered.length} of {patients.length})
+            <select value={chosenShown ? patientId! : ''} disabled={runId == null || filtered.length === 0}
+                    onChange={(e) => { if (runId != null && e.target.value) onPatient(runId, e.target.value) }}>
+              <option value="">{filtered.length === 0 ? 'No patient matches these filters' : 'Choose a patient…'}</option>
+              {filtered.map((p) => (
+                <option key={p.patientId} value={p.patientId}>
+                  {p.patientId} · Level {p.priorityLevel} · {OUTCOME[p.outcome]}
+                  {p.outcome === 'IN_PROGRESS' ? ` · ${p.currentStage ?? ''} · ${p.minutesInEd ?? 0} min so far`
+                    : p.lengthOfStayMinutes != null ? ` · ${p.lengthOfStayMinutes} min in the ED` : ''}
+                </option>
+              ))}
+            </select>
           </label>
         </div>
-        {runId != null && (
-          <div className="patient-chips">
-            {matches.map((p) => (
-              <button key={p.patientId} className={`chip outcome-${p.outcome.toLowerCase()} ${p.patientId === patientId ? 'active' : ''}`}
-                      onClick={() => onPatient(runId, p.patientId)} title={`${OUTCOME[p.outcome]} · level ${p.priorityLevel}`}>
-                {p.patientId} <LevelBadge level={p.priorityLevel} />
-              </button>
-            ))}
-            {noMatch && <span className="muted small">No patient matches “{query.trim()}”; showing all patients.</span>}
-            {!noMatch && filtered.length > matches.length && <span className="muted small">{filtered.length - matches.length} more; type to filter</span>}
-          </div>
+        {patientId && !chosenShown && filtered.length > 0 && (
+          <p className="muted small">The patient shown below ({patientId}) is outside these filters.</p>
         )}
       </section>
 
