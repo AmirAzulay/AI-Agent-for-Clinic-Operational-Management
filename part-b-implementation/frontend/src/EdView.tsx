@@ -4,7 +4,7 @@ import { Stat as StatCard } from './common'
 import {
   ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
-  type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type AgentStatus, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -195,6 +195,42 @@ function ImprovementBar({ token, a, b, running, guard }: { token: string; a: num
   )
 }
 
+/** The AI agent on run B: off until a manager turns it on and confirms the cost; spending shown live. */
+function AgentPanel({ token, isManager, guard }: { token: string; isManager: boolean; guard: Guard }) {
+  const [agent, setAgent] = useState<AgentStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(() => { guard(() => edApi.agent(token)).then((a) => a && setAgent(a)) }, [guard, token])
+  useEffect(() => {
+    load()
+    const timer = setInterval(load, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [load])
+  if (!agent) return null
+  async function turn(on: boolean) {
+    if (on && !window.confirm(`Turn on the AI agent (${agent!.model}) for this run?\n\nIt calls the Claude API, which COSTS MONEY on the `
+      + `server's API key. It wakes only when a queue forms or a patient waits long for a clinician, at most ${agent!.maxWakes} times, `
+      + `and stops at $${agent!.runCapUsd.toFixed(2)} for this run and $${agent!.dayCapUsd.toFixed(2)} a day. It is off again on the next run.`)) return
+    setBusy(true)
+    const r = await guard(() => edApi.setAgent(token, on, on))
+    if (r) setAgent(r)
+    setBusy(false)
+  }
+  return (
+    <section className={`card agent-panel ${agent.on ? 'agent-on' : ''}`} aria-label="AI agent">
+      <h2>AI agent {agent.on ? <span className="badge status-normal">on{agent.thinking ? ' · thinking' : ''}</span>
+        : <span className="badge">off</span>} <span className="muted small">{agent.model}</span></h2>
+      {!agent.available && <p className="muted small">Not available on this server: {agent.unavailableReason}</p>}
+      <p className="small">Spent this run <strong>${agent.costUsd.toFixed(4)}</strong> of ${agent.runCapUsd.toFixed(2)} ·
+        {' '}{agent.wakes}/{agent.maxWakes} wakes · today ${agent.costTodayUsd.toFixed(4)} of ${agent.dayCapUsd.toFixed(2)}</p>
+      {agent.note && <p className="muted small">Last: {agent.note}</p>}
+      {isManager && agent.available && (
+        agent.on ? <button disabled={busy} onClick={() => turn(false)}>Turn the agent off</button>
+          : <button className="primary" disabled={busy} onClick={() => turn(true)}>Turn on the AI agent (costs money)…</button>
+      )}
+    </section>
+  )
+}
+
 function fmt(v: number | null, unit: string) {
   return v == null ? '—' : `${v}${unit ? (unit === '%' ? '%' : ' ' + unit) : ''}`
 }
@@ -249,6 +285,7 @@ function FlowPanel({ token, runId, side, isManager, running, status, guard, relo
             {side === 'A' ? ' · nobody intervenes' : ' · actions by the manager, the advisor or the agent apply here'}</p>
         </section>
       )}
+      {side !== 'A' && running && <AgentPanel token={token} isManager={isManager} guard={guard} />}
       {!flow ? <p className="muted center">Loading the ED flow…</p> : (
         <>
           <div className="stats-row">
@@ -369,7 +406,7 @@ const DECISION_LABEL: Record<string, string> = {
   SUGGESTION: 'Suggestion', SUGGESTION_BLOCKED: 'Suggestion blocked', ACTION_EXECUTED: 'Action done',
   ACTION_REJECTED: 'Action rejected', REVIEW_REQUESTED: 'For staff review', EXCEPTION: 'Exception',
   EXCEPTION_CLEARED: 'Exception cleared', RESOURCE_GOING_OFF: 'Going off', RESOURCE_UNAVAILABLE: 'Unavailable',
-  RESOURCE_AVAILABLE: 'Available', POLICY_NOTE: 'Policy note',
+  RESOURCE_AVAILABLE: 'Available', POLICY_NOTE: 'Policy note', AGENT_WAKE: 'AI agent',
 }
 
 function clockOf(status: EdStatus | null, minute: number) {

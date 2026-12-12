@@ -407,3 +407,5 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .improvement-item { border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 8px; padding: 8px 10px; }
 .improvement-item .delta-good, .improvement-item .delta-bad { font-weight: 600; }
 @media (max-width: 1100px) { .mirror-grid { grid-template-columns: 1fr; } }
+.agent-panel.agent-on { border-left: 4px solid #2f7d4f; }
+.agent-panel h2 { display: flex; gap: 8px; align-items: center; }

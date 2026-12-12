@@ -62,6 +62,20 @@ public class EdService {
     private final ReentrantLock lock = new ReentrantLock();
 
     private Live live;
+    private EdAgentHook agent;
+    private final java.util.concurrent.ExecutorService agentThread = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ed-agent");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** Spending caps for the AI agent (US dollars), and how often it may wake. */
+    public static final double AGENT_RUN_CAP_USD = 0.05;
+    public static final double AGENT_DAY_CAP_USD = 0.50;
+    public static final int AGENT_MAX_WAKES = 20;
+    public static final int AGENT_MIN_GAP_MINUTES = 45;
+    /** Below this, one more wake could overshoot the cap, so the agent stops instead. */
+    static final double AGENT_MIN_WAKE_BUDGET_USD = 0.002;
 
     private static final class Live {
         long runId;
@@ -75,6 +89,18 @@ public class EdService {
         ScheduledFuture<?> scheduled;
         Instant lastBeat;
         double minutesDue;
+        // The AI agent: off on every new run until a manager turns it on, confirming the cost.
+        boolean agentOn;
+        boolean agentBusy;
+        int agentWakes;
+        int agentLastWake = -AGENT_MIN_GAP_MINUTES;
+        double agentCost;
+        String agentNote;
+    }
+
+    /** Installed by the agent component at startup; null in a server without it. */
+    public void setAgent(EdAgentHook agent) {
+        this.agent = agent;
     }
 
     public EdService(EdConfig config, JdbcTemplate jdbc, TransactionTemplate tx, TaskScheduler scheduler,
@@ -203,7 +229,11 @@ public class EdService {
         lock.lock();
         try {
             Live l = requireLive();
-            advance(l, l.sim.now() + minutes);
+            int target = l.sim.now() + minutes;
+            while (l.sim.now() < target && !finished(l)) {
+                advance(l, Math.min(target, l.sim.now() + 5));
+                if (!finished(l)) maybeWakeAgent(l, true);
+            }
             if (finished(l)) {
                 finish(l, "COMPLETED");
                 return runStatus(l.runId);
@@ -232,6 +262,11 @@ public class EdService {
             Live l = live;
             if (l == null) return;
             Instant beat = clock.instant();
+            if (l.agentBusy) {
+                // The simulated clock waits while the agent decides, so its thinking time costs the day nothing.
+                l.lastBeat = beat;
+                return;
+            }
             l.minutesDue += Duration.between(l.lastBeat, beat).toMillis() / 60_000.0 * l.speed;
             l.lastBeat = beat;
             int whole = (int) Math.min(MAX_MINUTES_PER_BEAT, Math.floor(l.minutesDue));
@@ -239,6 +274,7 @@ public class EdService {
             l.minutesDue -= whole;
             advance(l, l.sim.now() + whole);
             if (finished(l)) finish(l, "COMPLETED");
+            else maybeWakeAgent(l, false);
         } catch (RuntimeException e) {
             log.error("ED heartbeat failed; stopping the run", e);
             if (live != null) finish(live, "STOPPED");
@@ -258,6 +294,148 @@ public class EdService {
                 rs -> rs.next() ? rs.getLong(1) : null);
         return last == null ? new RunStatus(null, false, false, null, null, null, null, null, null, null,
                 config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null) : runStatus(last);
+    }
+
+    // ------------------------------------------------------------------ the AI agent
+
+    public record AgentStatus(boolean available, String unavailableReason, String model, boolean runGoing, Long actingRunId,
+                              boolean on, boolean thinking, int wakes, int maxWakes, double costUsd, double runCapUsd,
+                              double costTodayUsd, double dayCapUsd, String note) {
+    }
+
+    public AgentStatus agentStatus() {
+        lock.lock();
+        try {
+            Optional<String> why = agent == null ? Optional.of("No AI agent is installed on this server") : agent.unavailableReason();
+            Live l = live;
+            return new AgentStatus(why.isEmpty(), why.orElse(null), agent == null ? null : agent.model(), l != null,
+                    l == null ? null : actingId(l), l != null && l.agentOn, l != null && l.agentBusy,
+                    l == null ? 0 : l.agentWakes, AGENT_MAX_WAKES, l == null ? 0 : round6(l.agentCost), AGENT_RUN_CAP_USD,
+                    round6(agentCostToday()), AGENT_DAY_CAP_USD, l == null ? null : l.agentNote);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Turns the AI agent on or off for the run going. Turning it on spends money (Claude API), so it
+     * needs the server flag and key, a run going, and the manager's explicit confirmation of the cost.
+     * It is off again on every new run and after a restart.
+     */
+    public AgentStatus setAgent(boolean on, boolean costConfirmed, String user) {
+        lock.lock();
+        try {
+            Live l = requireLive();
+            if (on) {
+                Optional<String> why = agent == null ? Optional.of("No AI agent is installed on this server") : agent.unavailableReason();
+                if (why.isPresent()) throw new ResponseStatusException(HttpStatus.CONFLICT, why.get());
+                if (!costConfirmed) throw bad("Turning the AI agent on calls the Claude API and costs money: confirm the cost first");
+                if (agentCostToday() >= AGENT_DAY_CAP_USD - AGENT_MIN_WAKE_BUDGET_USD)
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Today's AI agent spending cap of $%.2f is reached"
+                            .formatted(AGENT_DAY_CAP_USD));
+                jdbc.update("update ed_runs set agent_enabled_by = ? where id = ?", user, actingId(l));
+                l.agentNote = "Turned on by " + user + " at " + clock(l.simStart).apply(l.sim.now());
+            } else {
+                l.agentNote = "Turned off by " + user + " at " + clock(l.simStart).apply(l.sim.now());
+            }
+            l.agentOn = on;
+            log.info("ED agent {} for run {} by {}", on ? "on" : "off", actingId(l), user);
+        } finally {
+            lock.unlock();
+        }
+        return agentStatus();
+    }
+
+    /** Wakes the agent when something is worth a look: a queue forming, or someone waiting long for a clinician. */
+    private void maybeWakeAgent(Live l, boolean synchronous) {
+        if (!l.agentOn || l.agentBusy || agent == null) return;
+        EdSimulator sim = actingSim(l);
+        int now = sim.now();
+        if (l.agentWakes >= AGENT_MAX_WAKES || now - l.agentLastWake < AGENT_MIN_GAP_MINUTES) return;
+        String trigger = agentTrigger(sim);
+        if (trigger == null) return;
+        double budget = Math.min(AGENT_RUN_CAP_USD - l.agentCost, AGENT_DAY_CAP_USD - agentCostToday());
+        if (budget < AGENT_MIN_WAKE_BUDGET_USD) {
+            l.agentOn = false;
+            l.agentNote = "Stopped at %s: the spending cap is reached ($%.4f this run)".formatted(clock(l.simStart).apply(now), l.agentCost);
+            sim.agentNote(l.agentNote);
+            return;
+        }
+        l.agentBusy = true;
+        l.agentLastWake = now;
+        long runId = actingId(l);
+        if (synchronous) {
+            completeWake(l, sim, now, trigger, runAgent(runId, trigger, budget));
+        } else {
+            agentThread.submit(() -> {
+                EdAgentHook.WakeResult result = runAgent(runId, trigger, budget);
+                lock.lock();
+                try {
+                    if (live == l) completeWake(l, sim, now, trigger, result);
+                    else l.agentBusy = false;
+                } finally {
+                    lock.unlock();
+                }
+            });
+        }
+    }
+
+    private EdAgentHook.WakeResult runAgent(long runId, String trigger, double budget) {
+        try {
+            return agent.wake(runId, trigger, budget);
+        } catch (RuntimeException e) {
+            log.warn("ED agent wake failed: {}", e.toString());
+            return new EdAgentHook.WakeResult(0, 0, 0, 0, "The agent call failed (" + e.getClass().getSimpleName() + "); nothing was changed");
+        }
+    }
+
+    private void completeWake(Live l, EdSimulator sim, int minute, String trigger, EdAgentHook.WakeResult r) {
+        l.agentBusy = false;
+        l.agentWakes++;
+        l.agentCost += r.costUsd();
+        l.lastBeat = clock.instant();
+        l.agentNote = r.note();
+        sim.agentNote("Woke (%s): %s · %d tool call%s · $%.4f".formatted(trigger, r.note(), r.toolCalls(),
+                r.toolCalls() == 1 ? "" : "s", r.costUsd()));
+        jdbc.update("""
+                insert into ed_agent_calls (run_id, sim_minute, model, trigger, input_tokens, output_tokens, cost_usd, tool_calls, note)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)""", actingId(l), minute, agent.model(), trigger, r.inputTokens(), r.outputTokens(),
+                r.costUsd(), r.toolCalls(), r.note());
+    }
+
+    /** Null when nothing is worth waking the agent for. */
+    static String agentTrigger(EdSimulator sim) {
+        int now = sim.now();
+        Map<String, Integer> waiting = new LinkedHashMap<>();
+        int longestToClinician = 0;
+        for (StageRecord st : sim.records().stages()) {
+            if (st.status() != StageStatus.WAITING || st.readyMinute() == null) continue;
+            if (sim.config().stages().get(st.stage()).kind() != EdConfig.Kind.SERVICE) continue;
+            waiting.merge(st.stage(), 1, Integer::sum);
+            if (st.stage().equals("FIRST_ASSESSMENT")) longestToClinician = Math.max(longestToClinician, now - st.readyMinute());
+        }
+        if (longestToClinician >= 60) return "a patient has waited %d min for a first clinician".formatted(longestToClinician);
+        return waiting.entrySet().stream().filter(e -> e.getValue() >= 3).findFirst()
+                .map(e -> "%d waiting for %s".formatted(e.getValue(), sim.config().stages().get(e.getKey()).label()))
+                .orElse(null);
+    }
+
+    private double agentCostToday() {
+        Double v = jdbc.queryForObject("select coalesce(sum(cost_usd), 0) from ed_agent_calls where created_at >= ?", Double.class,
+                Timestamp.from(clock.instant().atZone(ClinicModel.ZONE).toLocalDate().atStartOfDay(ClinicModel.ZONE).toInstant()));
+        return v == null ? 0 : v;
+    }
+
+    private static long actingId(Live l) {
+        return l.mirror != null ? l.mirrorRunId : l.runId;
+    }
+
+    private static EdSimulator actingSim(Live l) {
+        return l.mirror != null ? l.mirror : l.sim;
+    }
+
+    private static double round6(double v) {
+        return Math.round(v * 1_000_000) / 1_000_000.0;
     }
 
     // ------------------------------------------------------------------ operational actions

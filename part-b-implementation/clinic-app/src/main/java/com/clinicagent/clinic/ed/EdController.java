@@ -211,6 +211,22 @@ public class EdController {
 
     // ------------------------------------------------------------------ operational actions
 
+    /** The AI agent for the run going: whether it can run here, whether it is on, what it has cost. */
+    @GetMapping("/agent")
+    public EdService.AgentStatus agent() {
+        return ed.agentStatus();
+    }
+
+    public record AgentSwitch(@NotNull Boolean on, Boolean confirmCost) {
+    }
+
+    /** Turning it on calls the Claude API and costs money: manager only, with the cost confirmed. */
+    @PutMapping("/agent")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.AgentStatus agent(@Valid @RequestBody AgentSwitch body, Authentication auth) {
+        return ed.setAgent(body.on(), Boolean.TRUE.equals(body.confirmCost()), auth.getName());
+    }
+
     public record OpenStationRequest(@NotBlank String stationId, @NotBlank String reason) {
     }
 

@@ -95,6 +95,11 @@ export interface Finding { id: number; createdAt: string; runId: number | null; 
 
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
 
+/** The AI agent (Claude API) for the run going. It costs money, so it is off until a manager turns it on. */
+export interface AgentStatus { available: boolean; unavailableReason: string | null; model: string | null; runGoing: boolean
+  actingRunId: number | null; on: boolean; thinking: boolean; wakes: number; maxWakes: number; costUsd: number; runCapUsd: number
+  costTodayUsd: number; dayCapUsd: number; note: string | null }
+
 export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number
   mirrorDiagnostics?: Diagnostics; mirrorAdvisor?: AdvisorMode }
 export interface CompareRequest { seedCount: number; firstSeed: number; trafficLevels: number[]
@@ -112,6 +117,9 @@ export const edApi = {
   speed: (t: string, speed: number) => request<EdStatus>('/api/ed/runs/speed', { method: 'PUT', body: JSON.stringify({ speed }) }, t),
   runs: (t: string) => request<RunSummary[]>('/api/ed/runs?limit=60', {}, t),
   run: (t: string, runId: number) => request<EdStatus>(`/api/ed/runs/${runId}`, {}, t),
+  agent: (t: string) => request<AgentStatus>('/api/ed/agent', {}, t),
+  setAgent: (t: string, on: boolean, confirmCost: boolean) =>
+    request<AgentStatus>('/api/ed/agent', { method: 'PUT', body: JSON.stringify({ on, confirmCost }) }, t),
   flow: (t: string, runId: number) => request<Flow>(`/api/ed/runs/${runId}/flow`, {}, t),
   metrics: (t: string, runId: number) => request<MetricsView>(`/api/ed/runs/${runId}/metrics`, {}, t),
   patients: (t: string, runId: number, q = '') => request<PatientRow[]>(`/api/ed/runs/${runId}/patients?q=${encodeURIComponent(q)}`, {}, t),

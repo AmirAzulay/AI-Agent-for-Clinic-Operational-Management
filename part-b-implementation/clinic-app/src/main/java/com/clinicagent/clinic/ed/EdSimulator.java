@@ -298,6 +298,11 @@ public final class EdSimulator {
     }
 
     /** Records a suggestion for staff review. Changes nothing. */
+    /** A note in the run's timeline about an AI agent wake (what woke it, what it did, what it cost). */
+    public void agentNote(String detail) {
+        record("AGENT_WAKE", null, null, null, "AGENT", detail);
+    }
+
     public ActionResult suggest(String actor, String text) {
         Optional<String> rejection = EdActionValidator.suggestion(text);
         if (rejection.isPresent()) return new ActionResult(false, rejection.get());

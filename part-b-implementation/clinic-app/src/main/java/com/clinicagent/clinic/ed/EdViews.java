@@ -285,7 +285,7 @@ public final class EdViews {
     /** Event types that are decisions, recommendations or exceptions (shown in the flow view). */
     public static final Set<String> DECISION_EVENTS = Set.of("SUGGESTION", "SUGGESTION_BLOCKED", "ACTION_EXECUTED",
             "ACTION_REJECTED", "REVIEW_REQUESTED", "EXCEPTION", "EXCEPTION_CLEARED", "RESOURCE_GOING_OFF",
-            "RESOURCE_UNAVAILABLE", "RESOURCE_AVAILABLE", "POLICY_NOTE");
+            "RESOURCE_UNAVAILABLE", "RESOURCE_AVAILABLE", "POLICY_NOTE", "AGENT_WAKE");
 
     public static Flow flow(EdConfig config, RunRecords records, List<EdSimulator.ResourceView> resources,
                             List<String> openExceptions, int nowMinute, boolean finished, IntFunction<String> clock) {
