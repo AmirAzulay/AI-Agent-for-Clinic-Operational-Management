@@ -4,7 +4,7 @@ import { Stat as StatCard } from './common'
 import {
   ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
-  type Finding, type ListedComparison, type RunPair, type PairAction, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -83,7 +83,8 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
               {status.now && <> · {status.simDate} {status.now.clock}</>}
               {' · '}{policyLabel(status.policy)} · {status.traffic}× traffic
               {status.running && status.speed && <> · {status.speed}× speed</>}
-              <span className="muted small"> · seed {status.seed} · run #{status.runId}</span>
+              <span className="muted small"> · seed {status.seed} · run #{status.runId}
+                {status.mirrorRunId && <> · mirrored by run B #{status.mirrorRunId}</>}</span>
             </span>
           ) : <span><strong>No ED run yet.</strong></span>}
         </div>
@@ -125,21 +126,100 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
   token: string; isManager: boolean; status: EdStatus | null; guard: Guard; reload: () => void
   onPatient: (runId: number, patientId: string) => void
 }) {
-  const [flow, setFlow] = useState<Flow | null>(null)
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
   const runId = status?.runId ?? null
+  const mirrorId = status?.mirrorRunId ?? null
 
-  const load = useCallback(() => {
-    if (runId == null) return
-    guard(() => edApi.flow(token, runId)).then((f) => f && setFlow(f))
-  }, [guard, token, runId])
+  async function act(action: () => Promise<unknown>) {
+    setBusy(true)
+    await guard(action)
+    setBusy(false)
+    reload()
+    setTick((t) => t + 1)
+  }
+
+  const panel = (id: number, side: 'A' | 'B' | null) => (
+    <FlowPanel key={`${id}-${tick}`} token={token} runId={id} side={side} isManager={isManager} running={!!status?.running}
+               status={status} guard={guard} reload={() => { reload(); setTick((t) => t + 1) }} onPatient={onPatient} />
+  )
+
+  return (
+    <>
+      {isManager && <StartPanel token={token} status={status} busy={busy} act={act} />}
+      {runId == null ? <p className="muted center">Start an ED run to see the flow.</p>
+        : mirrorId == null ? panel(runId, null) : (
+          <>
+            <ImprovementBar token={token} a={runId} b={mirrorId} running={!!status?.running} guard={guard} />
+            <div className="mirror-grid">
+              {panel(runId, 'A')}
+              {panel(mirrorId, 'B')}
+            </div>
+          </>
+        )}
+    </>
+  )
+}
+
+/** The key differences of a mirrored day, refreshed while it plays. Full detail: "Two runs side by side". */
+function ImprovementBar({ token, a, b, running, guard }: { token: string; a: number; b: number; running: boolean; guard: Guard }) {
+  const [pair, setPair] = useState<RunPair | null>(null)
+  const load = useCallback(() => { guard(() => edApi.pair(token, a, b)).then((p) => p && setPair(p)) }, [guard, token, a, b])
   useEffect(() => {
     load()
-    if (!status?.running) return
+    if (!running) return
+    const timer = setInterval(load, REFRESH_MS * 2)
+    return () => clearInterval(timer)
+  }, [load, running])
+  if (!pair) return null
+  const pick = (list: PairMeasure[], labels: string[]) => labels.map((l) => list.find((m) => m.label === l)).filter((m): m is PairMeasure => !!m)
+  const key = [
+    ...pick(pair.measures, ['Completed (discharged or admitted)', 'Walked out before a clinician', 'Still in the ED',
+      'Average time in the ED, completed patients', 'Average waiting per patient', 'Average time to first clinician']),
+    ...pick(pair.resources, ['All staff: hours on duty', 'All staff: busy share of duty', 'Staff hours on duty per completed patient']),
+  ]
+  return (
+    <section className="card improvement" aria-label="Improvement of run B over run A">
+      <h2>Run B vs run A, same patients <span className="muted small">at {pair.a.now?.clock} · difference is B − A</span></h2>
+      <div className="improvement-grid">
+        {key.map((m) => (
+          <div key={m.label} className="improvement-item">
+            <div className="muted small">{m.label}</div>
+            <div><span className="muted small">A</span> {fmt(m.a, m.unit)} <span className="muted small">→ B</span> <strong>{fmt(m.b, m.unit)}</strong></div>
+            <div className={deltaClass(m.difference, m.lowerIsBetter)}>{signed(m.difference, m.unit)}</div>
+          </div>
+        ))}
+      </div>
+      <p className="muted small">Green: better in run B. Red: worse in run B. Full detail, per stage, per patient and staff use: “Two runs side by side”.</p>
+    </section>
+  )
+}
+
+function fmt(v: number | null, unit: string) {
+  return v == null ? '—' : `${v}${unit ? (unit === '%' ? '%' : ' ' + unit) : ''}`
+}
+
+function FlowPanel({ token, runId, side, isManager, running, status, guard, reload, onPatient }: {
+  token: string; runId: number; side: 'A' | 'B' | null; isManager: boolean; running: boolean; status: EdStatus | null
+  guard: Guard; reload: () => void; onPatient: (runId: number, patientId: string) => void
+}) {
+  const [flow, setFlow] = useState<Flow | null>(null)
+  const [runStatus, setRunStatus] = useState<EdStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  // On a mirrored day run A is the untouched regular day: actions go to run B.
+  const canAct = isManager && running && side !== 'A'
+
+  const load = useCallback(() => {
+    guard(() => edApi.flow(token, runId)).then((f) => f && setFlow(f))
+    if (side) guard(() => edApi.run(token, runId)).then((r) => r && setRunStatus(r))
+  }, [guard, token, runId, side])
+  useEffect(() => {
+    load()
+    if (!running) return
     const timer = setInterval(load, REFRESH_MS)
     return () => clearInterval(timer)
-  }, [load, status?.running])
+  }, [load, running])
 
   async function act(action: () => Promise<unknown>, done?: (r: unknown) => void) {
     setBusy(true)
@@ -161,9 +241,15 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
   }
 
   return (
-    <>
-      {isManager && <StartPanel token={token} status={status} busy={busy} act={act} />}
-      {!flow ? <p className="muted center">{runId ? 'Loading the ED flow…' : 'Start an ED run to see the flow.'}</p> : (
+    <div className={side ? `mirror-side side-${side.toLowerCase()}` : undefined}>
+      {side && (
+        <section className={`card side-title side-title-${side.toLowerCase()}`}>
+          <h2>{side === 'A' ? 'Run A · Regular day' : 'Run B · Smart ED'} <span className="muted small">#{runId}</span></h2>
+          <p className="small">{policyLabel(runStatus?.policy ?? null)}
+            {side === 'A' ? ' · nobody intervenes' : ' · actions by the manager, the advisor or the agent apply here'}</p>
+        </section>
+      )}
+      {!flow ? <p className="muted center">Loading the ED flow…</p> : (
         <>
           <div className="stats-row">
             <StatCard label="Arrived" value={flow.counts.arrived} />
@@ -230,9 +316,11 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
                   </ul>
                 </div>
               ))}
-              {isManager && status?.running && <AvailabilityControl flow={flow} busy={busy}
+              {canAct && <AvailabilityControl flow={flow} busy={busy}
                 onChange={(id, available, reason) => act(() => edApi.availability(token, id, available, reason),
                   (r) => setNotice((r as { message: string }).message))} />}
+              {canAct && side === 'B' && <p className="muted small">A change in staff availability happens to the department, so it
+                is applied to both runs and the comparison stays fair.</p>}
             </section>
           </div>
 
@@ -247,7 +335,7 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
                     <span className="badge">{DECISION_LABEL[e.type] ?? e.type}</span>
                     <span className="muted small">{e.actor ?? ''}</span>
                     <span>{e.detail}</span>
-                    {isManager && status?.running && e.type === 'SUGGESTION' && e.resourceId && (
+                    {canAct && e.type === 'SUGGESTION' && e.resourceId && (
                       <button disabled={busy} onClick={() => applySuggestion(e)}>Apply (checks run again)</button>
                     )}
                   </li>
@@ -256,10 +344,10 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
             )}
           </section>
 
-          {runId != null && <RecentPatients token={token} runId={runId} guard={guard} live={!!status?.running} onPatient={onPatient} />}
+          <RecentPatients token={token} runId={runId} guard={guard} live={running} onPatient={onPatient} />
         </>
       )}
-    </>
+    </div>
   )
 }
 
@@ -298,8 +386,11 @@ function StartPanel({ token, status, busy, act }: {
   const [seed, setSeed] = useState('')
   const [traffic, setTraffic] = useState(1.4)
   const [diagnostics, setDiagnostics] = useState<Diagnostics>('SEQUENTIAL')
-  const [advisor, setAdvisor] = useState<AdvisorMode>('SUGGEST')
+  const [advisor, setAdvisor] = useState<AdvisorMode>('OFF')
   const [speed, setSpeed] = useState(30)
+  const [mirror, setMirror] = useState(true)
+  const [mirrorDiagnostics, setMirrorDiagnostics] = useState<Diagnostics>('SMART')
+  const [mirrorAdvisor, setMirrorAdvisor] = useState<AdvisorMode>('OFF')
   const running = status?.running ?? false
   return (
     <section className="card simulation" aria-label="ED run controls">
@@ -313,16 +404,31 @@ function StartPanel({ token, status, busy, act }: {
               <option value={1.8}>Heavy (1.8×)</option>
             </select>
           </label>
-          <label>Diagnostics policy
+          <label>{mirror ? 'Run A (regular day): diagnostics' : 'Diagnostics policy'}
             <select value={diagnostics} onChange={(e) => setDiagnostics(e.target.value as Diagnostics)}>
               {(Object.keys(POLICY_LABEL) as Diagnostics[]).map((d) => <option key={d} value={d}>{POLICY_LABEL[d]}</option>)}
             </select>
           </label>
-          <label>Advisor
+          <label>{mirror ? 'Run A: advisor' : 'Advisor'}
             <select value={advisor} onChange={(e) => setAdvisor(e.target.value as AdvisorMode)}>
               {(Object.keys(ADVISOR_LABEL) as AdvisorMode[]).map((a) => <option key={a} value={a}>{ADVISOR_LABEL[a]}</option>)}
             </select>
           </label>
+          <label className="inline checkbox" title="Run B plays the same day, with exactly the same patients, under its own settings, side by side with run A">
+            <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} /> Mirror: run B with the same patients
+          </label>
+          {mirror && <>
+            <label>Run B (Smart ED): diagnostics
+              <select value={mirrorDiagnostics} onChange={(e) => setMirrorDiagnostics(e.target.value as Diagnostics)}>
+                {(Object.keys(POLICY_LABEL) as Diagnostics[]).map((d) => <option key={d} value={d}>{POLICY_LABEL[d]}</option>)}
+              </select>
+            </label>
+            <label>Run B: advisor
+              <select value={mirrorAdvisor} onChange={(e) => setMirrorAdvisor(e.target.value as AdvisorMode)}>
+                {(Object.keys(ADVISOR_LABEL) as AdvisorMode[]).map((a) => <option key={a} value={a}>{ADVISOR_LABEL[a]}</option>)}
+              </select>
+            </label>
+          </>}
           <label>Speed (sim min per real min)
             <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
               {[10, 30, 60, 120].map((s) => <option key={s} value={s}>{s}×</option>)}
@@ -332,7 +438,8 @@ function StartPanel({ token, status, busy, act }: {
             <input inputMode="numeric" placeholder="random" value={seed} onChange={(e) => setSeed(e.target.value.replace(/[^0-9]/g, ''))} />
           </label>
           <button className="primary" disabled={busy} onClick={() => act(() => edApi.start(token,
-            { traffic, diagnostics, advisor, speed, ...(seed ? { seed: Number(seed) } : {}) }))}>Start ED run</button>
+            { traffic, diagnostics, advisor, speed, ...(seed ? { seed: Number(seed) } : {}),
+              ...(mirror ? { mirrorDiagnostics, mirrorAdvisor } : {}) }))}>{mirror ? 'Start runs A and B' : 'Start ED run'}</button>
           <button className="danger" disabled={busy} onClick={() => {
             if (window.confirm('Delete all stored ED runs that have ended, with their patients, stages and events? '
               + 'Comparisons are kept. This cannot be undone.')) act(() => edApi.deleteStoredRuns(token))
@@ -354,6 +461,8 @@ function StartPanel({ token, status, busy, act }: {
           <button className="danger" disabled={busy} onClick={() => act(() => edApi.stop(token))}>Stop and store the run</button>
         </div>
       )}
+      {mirror && !running && <p className="muted small">Run A is the regular day: nobody intervenes. Run B plays the same day with the
+        same patients (same seed) under its own settings; the manager's and the agent's actions apply to run B only.</p>}
       <p className="muted small">The day runs 08:00–24:00 simulated; arrivals stop at 20:00. A run is stored when it ends or is stopped,
         and the same seed with the same settings replays it exactly. The clinic simulation is separate and unaffected.</p>
     </section>
@@ -932,6 +1041,28 @@ function deltaClass(v: number | null, lowerIsBetter: boolean | null) {
   return (lowerIsBetter ? v < 0 : v > 0) ? 'delta-good' : 'delta-bad'
 }
 
+function MeasureTable({ title, measures, pair, note }: { title: string; measures: PairMeasure[]; pair: RunPair; note?: string }) {
+  if (measures.length === 0) return null
+  return (
+    <section className="card" aria-label={title}>
+      <h2>{title}</h2>
+      <table className="table">
+        <thead><tr><th>Measure</th><th className="num">Run A #{pair.a.runId}</th><th className="num">Run B #{pair.b.runId}</th>
+          <th className="num">Difference (B − A)</th></tr></thead>
+        <tbody>
+          {measures.map((m) => (
+            <tr key={m.label}><td>{m.label}</td>
+              <td className="num">{fmt(m.a, m.unit)}</td>
+              <td className="num">{fmt(m.b, m.unit)}</td>
+              <td className={`num ${deltaClass(m.difference, m.lowerIsBetter)}`}>{signed(m.difference, m.unit)}</td></tr>
+          ))}
+        </tbody>
+      </table>
+      {note && <p className="muted small">{note}</p>}
+    </section>
+  )
+}
+
 function ActionList({ actions }: { actions: PairAction[] }) {
   if (actions.length === 0) return <p className="muted small">No actions by a manager, the agent or the advisor.</p>
   return (
@@ -1037,6 +1168,10 @@ function PairView({ token, status, guard, onPatient }: {
             </table>
             <p className="muted small">Green: better in run B. Red: worse in run B. Uncoloured: neither better nor worse.</p>
           </section>
+
+          <MeasureTable title="Patients completed through the day" measures={pair.throughput} pair={pair} />
+          <MeasureTable title="Staff and rooms used" measures={pair.resources} pair={pair}
+            note="On duty: available to work (shift changes and availability actions included). Busy: with a patient. Fewer hours on duty for the same or better results means fewer resources." />
 
           <section className="card" aria-label="Stages">
             <h2>Per stage</h2>

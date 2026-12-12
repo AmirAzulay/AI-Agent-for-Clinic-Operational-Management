@@ -318,6 +318,50 @@ class EdApiTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void aMirroredDayPlaysTheSamePatientsSideBySideAndOnlyRunBIsImproved() {
+        String manager = manager();
+        JsonNode started = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 3, "traffic", 1.4, "diagnostics", "SEQUENTIAL",
+                "advisor", "OFF", "autoTick", false, "mirrorDiagnostics", "SMART", "mirrorAdvisor", "OFF"), JsonNode.class);
+        long a = started.path("runId").asLong(), b = started.path("mirrorRunId").asLong();
+        assertThat(b).isPositive().isNotEqualTo(a);
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=300", null, JsonNode.class);
+
+        JsonNode statusB = call(manager, HttpMethod.GET, "/api/ed/runs/" + b, null, JsonNode.class);
+        assertThat(statusB.path("mirrorOf").asLong()).isEqualTo(a);
+        assertThat(statusB.path("now").path("minute").asInt()).as("B advances with A").isEqualTo(300);
+        assertThat(statusB.path("policy").path("diagnostics").asText()).isEqualTo("SMART");
+
+        // Staff availability happens to the department: both runs. Opening a station is an improvement: run B only.
+        JsonNode off = call(manager, HttpMethod.POST, "/api/ed/actions/availability",
+                Map.of("resourceId", "RN-3", "available", false, "reason", "synthetic test: nurse called away"), JsonNode.class);
+        assertThat(off.path("runId").asLong()).isEqualTo(b);
+        edTools.openEdStation("XR-2", "testing that the agent acts on run B only");
+        assertThat(edTools.getEdState().runId()).isEqualTo(b);
+
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=1440", null, JsonNode.class);
+        assertThat(jdbc.queryForList("select status from ed_runs where id in (?, ?)", String.class, a, b)).containsOnly("COMPLETED");
+        assertThat(jdbc.queryForObject("select count(*) from ed_patients where run_id = ?", Integer.class, a))
+                .isEqualTo(jdbc.queryForObject("select count(*) from ed_patients where run_id = ?", Integer.class, b));
+        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and resource_id = 'RN-3' and actor = 'MANAGER'",
+                Integer.class, a)).isPositive();
+        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and actor = 'AGENT'", Integer.class, a)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and actor = 'AGENT'", Integer.class, b)).isPositive();
+
+        JsonNode pair = call(manager, HttpMethod.GET, "/api/ed/run-pairs?a=" + a + "&b=" + b, null, JsonNode.class);
+        assertThat(pair.path("sameInputs").asBoolean()).isTrue();
+        assertThat(pair.path("throughput").get(0).path("label").asText()).isEqualTo("Completed by 12:00");
+        List<String> resourceLabels = new java.util.ArrayList<>();
+        pair.path("resources").forEach(m -> resourceLabels.add(m.path("label").asText()));
+        assertThat(resourceLabels).contains("Nurses: hours on duty", "All staff: busy share of duty",
+                "Staff hours on duty per completed patient", "X-ray rooms: hours open");
+        JsonNode nurseDuty = pair.path("resources").get(resourceLabels.indexOf("Nurses: hours on duty"));
+        assertThat(nurseDuty.path("a").asDouble()).as("3 nurses for 16 h, minus the 12:00 break and RN-3 called away")
+                .isLessThan(48).isEqualTo(nurseDuty.path("b").asDouble());
+        // The current run in the header is A; deleting A deletes its mirror.
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/status", null, JsonNode.class).path("runId").asLong()).isEqualTo(a);
+    }
+
+    @Test
     void smartOrderRunsAreStoredAndTheAgentRoutesOnlyThroughTheCheckedTool() {
         String manager = manager();
         JsonNode started = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1, "traffic", 1.8,

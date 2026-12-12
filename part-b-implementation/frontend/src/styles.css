@@ -392,3 +392,18 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .delta-bad { color: #b42318; font-weight: 600; }
 .pair-actions { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .pair-actions li { border-left: 3px solid var(--border, #d0d5dd); padding-left: 8px; }
+
+/* A mirrored day: run A (regular) and run B (Smart ED) side by side */
+.mirror-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.mirror-side .columns { display: block; }
+.mirror-side .columns > .card { margin-bottom: 16px; }
+.mirror-side .stats-row { grid-template-columns: repeat(2, 1fr); }
+.mirror-side .table { font-size: 0.85em; }
+.side-title h2 { margin: 0; }
+.side-title p { margin: 4px 0 0; }
+.side-title-a { border-left: 4px solid #8a8f98; }
+.side-title-b { border-left: 4px solid #2f7d4f; }
+.improvement-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.improvement-item { border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 8px; padding: 8px 10px; }
+.improvement-item .delta-good, .improvement-item .delta-bad { font-weight: 600; }
+@media (max-width: 1100px) { .mirror-grid { grid-template-columns: 1fr; } }

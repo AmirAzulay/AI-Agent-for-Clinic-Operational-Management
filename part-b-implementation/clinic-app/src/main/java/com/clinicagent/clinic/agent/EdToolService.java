@@ -130,8 +130,9 @@ public class EdToolService {
 
     @Transactional
     public EdStateView getEdState() {
-        Optional<Long> runId = ed.currentRunId();
-        EdService.RunStatus status = ed.status();
+        // With a mirrored day the agent works on run B; run A is the untouched regular day.
+        Optional<Long> runId = ed.actingRunId().or(ed::currentRunId);
+        EdService.RunStatus status = runId.map(ed::runStatus).orElseGet(ed::status);
         EdViews.Flow flow = runId.flatMap(ed::view)
                 .map(v -> EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock()))
                 .orElse(null);

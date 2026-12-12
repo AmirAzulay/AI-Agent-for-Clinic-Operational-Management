@@ -82,15 +82,21 @@ public class EdController {
             Diagnostics diagnostics,
             AdvisorMode advisor,
             @DecimalMin("1.0") @DecimalMax("120.0") Double speed,
-            Boolean autoTick) {
+            Boolean autoTick,
+            /* Run B: the same day (same patients) under this policy, played side by side with run A. */
+            Diagnostics mirrorDiagnostics,
+            AdvisorMode mirrorAdvisor) {
     }
 
     @PostMapping("/runs")
     @PreAuthorize("hasRole('CLINIC_MANAGER')")
     public EdService.RunStatus start(@Valid @RequestBody(required = false) StartRunRequest body, Authentication auth) {
-        StartRunRequest r = body != null ? body : new StartRunRequest(null, null, null, null, null, null);
-        return ed.start(new EdService.StartRequest(r.seed(), r.traffic(), r.diagnostics(), r.advisor(), r.speed(), r.autoTick()),
-                auth.getName());
+        StartRunRequest r = body != null ? body : new StartRunRequest(null, null, null, null, null, null, null, null);
+        EdRecords.Policy mirror = r.mirrorDiagnostics() == null && r.mirrorAdvisor() == null ? null
+                : new EdRecords.Policy(r.mirrorDiagnostics() != null ? r.mirrorDiagnostics() : Diagnostics.SMART,
+                r.mirrorAdvisor() != null ? r.mirrorAdvisor() : AdvisorMode.OFF);
+        return ed.start(new EdService.StartRequest(r.seed(), r.traffic(), r.diagnostics(), r.advisor(), r.speed(), r.autoTick(),
+                mirror), auth.getName());
     }
 
     @PostMapping("/runs/stop")

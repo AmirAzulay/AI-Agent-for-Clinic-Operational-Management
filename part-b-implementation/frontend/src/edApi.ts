@@ -10,6 +10,8 @@ export interface EdStatus {
   runId: number | null; live: boolean; running: boolean; status: string | null; seed: number | null
   traffic: number | null; policy: Policy | null; speed: number | null; now: Time | null; simDate: string | null
   horizonMinute: number; configVersion: string; configHash: string; notice: string
+  /** Run A of a mirrored day: its run B. Run B: the run A it mirrors. */
+  mirrorRunId: number | null; mirrorOf: number | null
 }
 
 export interface EdEvent { minute: number; type: string; patientId: string | null; stage: string | null
@@ -87,13 +89,14 @@ export interface PairPatient { patientId: string; priorityLevel: number; outcome
   toFirstClinicianA: number | null; toFirstClinicianB: number | null; differs: boolean }
 export interface PairAction { at: Time; type: string; actor: string; resourceId: string | null; detail: string }
 export interface RunPair { a: EdStatus; b: EdStatus; sameInputs: boolean; differences: string[]; warnings: string[]
-  measures: PairMeasure[]; stages: PairStage[]; patients: PairPatient[]; actionsA: PairAction[]; actionsB: PairAction[]; note: string }
+  measures: PairMeasure[]; throughput: PairMeasure[]; resources: PairMeasure[]; stages: PairStage[]; patients: PairPatient[]; actionsA: PairAction[]; actionsB: PairAction[]; note: string }
 
 export interface Finding { id: number; createdAt: string; runId: number | null; comparisonId: number | null; author: string; text: string }
 
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
 
-export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number }
+export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number
+  mirrorDiagnostics?: Diagnostics; mirrorAdvisor?: AdvisorMode }
 export interface CompareRequest { seedCount: number; firstSeed: number; trafficLevels: number[]
   baselineDiagnostics: Diagnostics; baselineAdvisor: AdvisorMode; candidateDiagnostics: Diagnostics; candidateAdvisor: AdvisorMode }
 
@@ -108,6 +111,7 @@ export const edApi = {
   step: (t: string, minutes: number) => request<EdStatus>(`/api/ed/runs/step?minutes=${minutes}`, { method: 'POST' }, t),
   speed: (t: string, speed: number) => request<EdStatus>('/api/ed/runs/speed', { method: 'PUT', body: JSON.stringify({ speed }) }, t),
   runs: (t: string) => request<RunSummary[]>('/api/ed/runs?limit=60', {}, t),
+  run: (t: string, runId: number) => request<EdStatus>(`/api/ed/runs/${runId}`, {}, t),
   flow: (t: string, runId: number) => request<Flow>(`/api/ed/runs/${runId}/flow`, {}, t),
   metrics: (t: string, runId: number) => request<MetricsView>(`/api/ed/runs/${runId}/metrics`, {}, t),
   patients: (t: string, runId: number, q = '') => request<PatientRow[]>(`/api/ed/runs/${runId}/patients?q=${encodeURIComponent(q)}`, {}, t),

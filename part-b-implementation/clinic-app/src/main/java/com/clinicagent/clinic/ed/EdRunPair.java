@@ -41,7 +41,8 @@ public final class EdRunPair {
     }
 
     public record Pair(EdService.RunStatus a, EdService.RunStatus b, boolean sameInputs, List<String> differences,
-                       List<String> warnings, List<Measure> measures, List<StageDiff> stages, List<PatientDiff> patients,
+                       List<String> warnings, List<Measure> measures, List<Measure> throughput, List<Measure> resources,
+                       List<StageDiff> stages, List<PatientDiff> patients,
                        List<Action> actionsA, List<Action> actionsB, String note) {
     }
 
@@ -132,10 +133,112 @@ public final class EdRunPair {
             }
         }
 
-        return new Pair(sa, sb, sameInputs, differences, warnings, measures, stages, patients, actions(va), actions(vb),
+        return new Pair(sa, sb, sameInputs, differences, warnings, measures, throughput(va, vb), resources(config, va, vb, a, b),
+                stages, patients, actions(va), actions(vb),
                 "Difference is run B minus run A. Synthetic patients, simulated minutes. With the same seed, traffic and "
                         + "configuration both runs start from identical patients, so the differences come from the settings "
                         + "and from the actions taken during the run.");
+    }
+
+    /** Patients completed (discharged or transferred) by each 4-hour mark, and how many were still in the ED then. */
+    static List<Measure> throughput(EdService.RunView va, EdService.RunView vb) {
+        List<Measure> out = new ArrayList<>();
+        int end = Math.min(va.nowMinute(), vb.nowMinute());
+        for (int mark = 240; mark <= end; mark += 240) {
+            int m = mark;
+            out.add(measure("Completed by " + va.clock().apply(m), completedBy(va, m), completedBy(vb, m), false, ""));
+            out.add(measure("Still in the ED at " + va.clock().apply(m), inEdAt(va, m), inEdAt(vb, m), true, ""));
+        }
+        return out;
+    }
+
+    private static long completedBy(EdService.RunView v, int minute) {
+        return v.records().patients().stream().filter(p -> p.departedMinute() != null && p.departedMinute() <= minute
+                && (p.outcome() == EdRecords.Outcome.DISCHARGED || p.outcome() == EdRecords.Outcome.ADMITTED)).count();
+    }
+
+    private static long inEdAt(EdService.RunView v, int minute) {
+        return v.records().patients().stream().filter(p -> p.arrivalMinute() <= minute
+                && (p.departedMinute() == null || p.departedMinute() > minute)).count();
+    }
+
+    /**
+     * Staff and rooms used: hours on duty (available, from the shift changes and availability actions
+     * in the run), hours busy with a patient, and the busy share, per role; then per completed patient.
+     */
+    static List<Measure> resources(EdConfig config, EdService.RunView va, EdService.RunView vb,
+                                   EdViews.Summary sa, EdViews.Summary sb) {
+        Map<String, double[]> dutyA = duty(config, va), dutyB = duty(config, vb);
+        Map<String, Double> busyA = busy(config, va), busyB = busy(config, vb);
+        List<Measure> out = new ArrayList<>();
+        double totalDutyA = 0, totalDutyB = 0, totalBusyA = 0, totalBusyB = 0;
+        for (String role : config.staff().stream().map(EdConfig.Staff::role).distinct().toList()) {
+            double da = dutyA.get(role)[0], db = dutyB.get(role)[0];
+            double ba = busyA.getOrDefault(role, 0.0), bb = busyB.getOrDefault(role, 0.0);
+            totalDutyA += da; totalDutyB += db; totalBusyA += ba; totalBusyB += bb;
+            out.add(measure(role + "s: hours on duty", hours(da), hours(db), true, "h"));
+            out.add(measure(role + "s: hours busy with patients", hours(ba), hours(bb), null, "h"));
+            out.add(measure(role + "s: busy share of duty", percent(ba, da), percent(bb, db), null, "%"));
+        }
+        out.add(measure("All staff: hours on duty", hours(totalDutyA), hours(totalDutyB), true, "h"));
+        out.add(measure("All staff: busy share of duty", percent(totalBusyA, totalDutyA), percent(totalBusyB, totalDutyB), null, "%"));
+        out.add(measure("Staff hours on duty per completed patient", perPatient(totalDutyA, sa.completed()),
+                perPatient(totalDutyB, sb.completed()), true, "h"));
+        for (String type : config.stations().stream().map(EdConfig.Station::type).distinct().toList()) {
+            String label = config.stations().stream().filter(st -> st.type().equals(type)).findFirst().orElseThrow().name()
+                    .replaceAll(" ?\\d+.*$", "");
+            out.add(measure(label + "s: hours open", hours(dutyA.get(type)[0]), hours(dutyB.get(type)[0]), true, "h"));
+        }
+        return out;
+    }
+
+    /** Minutes available per staff role and per station type, replaying the run's availability events. */
+    private static Map<String, double[]> duty(EdConfig config, EdService.RunView v) {
+        Map<String, String> groupOf = new LinkedHashMap<>();
+        Map<String, Integer> since = new LinkedHashMap<>();
+        config.staff().forEach(st -> { groupOf.put(st.id(), st.role()); since.put(st.id(), 0); });
+        config.stations().forEach(st -> { groupOf.put(st.id(), st.type()); since.put(st.id(), st.initiallyOpen() ? 0 : null); });
+        Map<String, double[]> minutes = new LinkedHashMap<>();
+        groupOf.values().forEach(g -> minutes.putIfAbsent(g, new double[1]));
+        int end = v.nowMinute();
+        for (EventRecord e : v.records().events()) {
+            if (e.resourceId() == null || !groupOf.containsKey(e.resourceId())) continue;
+            String id = e.resourceId();
+            boolean on = e.type().equals("RESOURCE_AVAILABLE") || (e.type().equals("ACTION_EXECUTED") && e.detail() != null
+                    && e.detail().startsWith("Opened"));
+            boolean off = e.type().equals("RESOURCE_UNAVAILABLE");
+            if (on && since.get(id) == null) since.put(id, e.minute());
+            if (off && since.get(id) != null) {
+                minutes.get(groupOf.get(id))[0] += e.minute() - since.get(id);
+                since.put(id, null);
+            }
+        }
+        since.forEach((id, from) -> { if (from != null) minutes.get(groupOf.get(id))[0] += Math.max(0, end - from); });
+        return minutes;
+    }
+
+    private static Map<String, Double> busy(EdConfig config, EdService.RunView v) {
+        Map<String, String> roleOf = new LinkedHashMap<>();
+        config.staff().forEach(st -> roleOf.put(st.id(), st.role()));
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (EdRecords.StageRecord st : v.records().stages()) {
+            if (st.staffId() == null || st.startedMinute() == null) continue;
+            int to = st.endedMinute() != null ? st.endedMinute() : v.nowMinute();
+            out.merge(roleOf.get(st.staffId()), (double) (to - st.startedMinute()), Double::sum);
+        }
+        return out;
+    }
+
+    private static double hours(double minutes) {
+        return Math.round(minutes / 6.0) / 10.0;
+    }
+
+    private static Double percent(double part, double whole) {
+        return whole <= 0 ? null : (double) Math.round(part * 100 / whole);
+    }
+
+    private static Double perPatient(double minutes, int patients) {
+        return patients == 0 ? null : Math.round(minutes / 60.0 / patients * 100) / 100.0;
     }
 
     private static List<Action> actions(EdService.RunView v) {

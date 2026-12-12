@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ScheduledFuture;
@@ -65,6 +66,9 @@ public class EdService {
     private static final class Live {
         long runId;
         EdSimulator sim;
+        /** Run B: the same day (same patients) under another policy, advanced in lockstep with A. */
+        Long mirrorRunId;
+        EdSimulator mirror;
         Instant simStart;
         double speed;
         boolean autoTick;
@@ -96,12 +100,15 @@ public class EdService {
     // ------------------------------------------------------------------ live runs
 
     public record StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed,
-                               Boolean autoTick) {
+                               Boolean autoTick, Policy mirror) {
+        public StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed, Boolean autoTick) {
+            this(seed, traffic, diagnostics, advisor, speed, autoTick, null);
+        }
     }
 
     public record RunStatus(Long runId, boolean live, boolean running, String status, Long seed, Double traffic,
                             Policy policy, Double speed, EdViews.Time now, String simDate, int horizonMinute,
-                            String configVersion, String configHash, String notice) {
+                            String configVersion, String configHash, String notice, Long mirrorRunId, Long mirrorOf) {
     }
 
     public RunStatus start(StartRequest request, String user) {
@@ -124,6 +131,12 @@ public class EdService {
             l.simStart = simStart;
             l.speed = speed;
             l.autoTick = request.autoTick() == null || request.autoTick();
+            if (request.mirror() != null) {
+                l.mirror = new EdSimulator(config, EdInputs.generate(config, seed, traffic), request.mirror());
+                l.mirrorRunId = insertRun("LIVE", null, seed, traffic, request.mirror(), simStart, "RUNNING", user);
+                jdbc.update("update ed_runs set mirror_of = ? where id = ?", runId, l.mirrorRunId);
+                log.info("ED run {} mirrors run {} (same patients) with policy {}", l.mirrorRunId, runId, request.mirror());
+            }
             live = l;
             if (l.autoTick) {
                 l.lastBeat = clock.instant();
@@ -156,10 +169,11 @@ public class EdService {
         try {
             Live l = requireLive();
             if (l.scheduled != null) l.scheduled.cancel(false);
+            Policy mirror = l.mirror == null ? null : l.mirror.policy();
             StartRequest same = jdbc.queryForObject(
                     "select seed, traffic, diagnostics_policy, advisor_mode from ed_runs where id = ?",
                     (rs, i) -> new StartRequest(rs.getLong(1), rs.getDouble(2), Diagnostics.valueOf(rs.getString(3)),
-                            AdvisorMode.valueOf(rs.getString(4)), l.speed, l.autoTick), l.runId);
+                            AdvisorMode.valueOf(rs.getString(4)), l.speed, l.autoTick, mirror), l.runId);
             live = null;
             jdbc.update("delete from ed_runs where id = ?", l.runId);
             log.info("ED run {} discarded at simulated minute {} and restarted from zero", l.runId, l.sim.now());
@@ -189,8 +203,8 @@ public class EdService {
         lock.lock();
         try {
             Live l = requireLive();
-            l.sim.advanceTo(l.sim.now() + minutes);
-            if (l.sim.finished()) {
+            advance(l, l.sim.now() + minutes);
+            if (finished(l)) {
                 finish(l, "COMPLETED");
                 return runStatus(l.runId);
             }
@@ -223,8 +237,8 @@ public class EdService {
             int whole = (int) Math.min(MAX_MINUTES_PER_BEAT, Math.floor(l.minutesDue));
             if (whole <= 0) return;
             l.minutesDue -= whole;
-            l.sim.advanceTo(l.sim.now() + whole);
-            if (l.sim.finished()) finish(l, "COMPLETED");
+            advance(l, l.sim.now() + whole);
+            if (finished(l)) finish(l, "COMPLETED");
         } catch (RuntimeException e) {
             log.error("ED heartbeat failed; stopping the run", e);
             if (live != null) finish(live, "STOPPED");
@@ -240,10 +254,10 @@ public class EdService {
         } finally {
             lock.unlock();
         }
-        Long last = jdbc.query("select id from ed_runs where mode = 'LIVE' order by id desc limit 1",
+        Long last = jdbc.query("select id from ed_runs where mode = 'LIVE' and mirror_of is null order by id desc limit 1",
                 rs -> rs.next() ? rs.getLong(1) : null);
         return last == null ? new RunStatus(null, false, false, null, null, null, null, null, null, null,
-                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice()) : runStatus(last);
+                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null) : runStatus(last);
     }
 
     // ------------------------------------------------------------------ operational actions
@@ -258,12 +272,27 @@ public class EdService {
     public record ActionOutcome(boolean executed, String message, Long runId, EdViews.Time simTime) {
     }
 
+    /*
+     * With a mirrored day, run A is the untouched regular day: improvements (opening a station,
+     * routing, suggestions) act on run B only. A change in staff availability is something that
+     * happens to the department (a nurse called away), so it is applied to both runs, keeping the
+     * two days comparable; the result reported is run B's.
+     */
+
     public ActionOutcome openStation(String stationId, String reason, Actor actor) {
         return act(sim -> sim.openStation(stationId, actor.label(), withName(reason, actor)));
     }
 
     public ActionOutcome setAvailability(String resourceId, boolean available, String reason, Actor actor) {
-        return act(sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
+        lock.lock();
+        try {
+            if (live != null && live.mirror != null) {
+                live.sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor));
+            }
+            return act(sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
+        } finally {
+            lock.unlock();
+        }
     }
 
     public ActionOutcome routePatient(String patientId, String stage, String reason, Actor actor) {
@@ -278,9 +307,11 @@ public class EdService {
         lock.lock();
         try {
             if (live == null) return new ActionOutcome(false, "no ED run is in progress", null, null);
-            EdSimulator.ActionResult result = action.apply(live.sim);
-            int now = live.sim.now();
-            return new ActionOutcome(result.executed(), result.message(), live.runId, new EdViews.Time(now, clock(live.simStart).apply(now)));
+            EdSimulator target = live.mirror != null ? live.mirror : live.sim;
+            EdSimulator.ActionResult result = action.apply(target);
+            int now = target.now();
+            return new ActionOutcome(result.executed(), result.message(), live.mirror != null ? live.mirrorRunId : live.runId,
+                    new EdViews.Time(now, clock(live.simStart).apply(now)));
         } finally {
             lock.unlock();
         }
@@ -311,9 +342,10 @@ public class EdService {
     public Optional<RunView> view(long runId) {
         lock.lock();
         try {
-            if (live != null && live.runId == runId) {
-                return Optional.of(new RunView(runId, true, live.sim.records(), live.sim.now(), clock(live.simStart),
-                        live.sim.resources(), live.sim.openExceptions(), live.sim.finished()));
+            if (live != null && (live.runId == runId || Objects.equals(live.mirrorRunId, runId))) {
+                EdSimulator sim = live.runId == runId ? live.sim : live.mirror;
+                return Optional.of(new RunView(runId, true, sim.records(), sim.now(), clock(live.simStart),
+                        sim.resources(), sim.openExceptions(), sim.finished()));
             }
         } finally {
             lock.unlock();
@@ -341,6 +373,17 @@ public class EdService {
         });
     }
 
+    /** The run that operational actions and the agent work on: run B of a mirrored day, else the live run. */
+    public Optional<Long> actingRunId() {
+        lock.lock();
+        try {
+            if (live != null) return Optional.of(live.mirror != null ? live.mirrorRunId : live.runId);
+        } finally {
+            lock.unlock();
+        }
+        return Optional.empty();
+    }
+
     /** The live run's id, or the latest run's, for "current run" views. */
     public Optional<Long> currentRunId() {
         lock.lock();
@@ -349,7 +392,7 @@ public class EdService {
         } finally {
             lock.unlock();
         }
-        return Optional.ofNullable(jdbc.query("select id from ed_runs where mode = 'LIVE' order by id desc limit 1",
+        return Optional.ofNullable(jdbc.query("select id from ed_runs where mode = 'LIVE' and mirror_of is null order by id desc limit 1",
                 rs -> rs.next() ? rs.getLong(1) : null));
     }
 
@@ -372,9 +415,12 @@ public class EdService {
         lock.lock();
         try {
             if (live != null && live.runId == runId) return status(live);
+            if (live != null && Objects.equals(live.mirrorRunId, runId)) return mirrorStatus(live);
         } finally {
             lock.unlock();
         }
+        Long mirrorRunId = jdbc.query("select id from ed_runs where mirror_of = ? order by id limit 1",
+                rs -> rs.next() ? rs.getLong(1) : null, runId);
         return jdbc.query("select * from ed_runs where id = ?", rs -> {
             if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ED run " + runId + " not found");
             Instant simStart = rs.getTimestamp("sim_started_at").toInstant();
@@ -382,7 +428,8 @@ public class EdService {
             return new RunStatus(runId, false, false, rs.getString("status"), rs.getLong("seed"), rs.getDouble("traffic"),
                     new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
                     null, new EdViews.Time(now, clock(simStart).apply(now)), simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(),
-                    rs.getInt("horizon_minutes"), rs.getString("config_version"), rs.getString("config_hash"), config.notice());
+                    rs.getInt("horizon_minutes"), rs.getString("config_version"), rs.getString("config_hash"), config.notice(),
+                    mirrorRunId, (Long) rs.getObject("mirror_of"));
         }, runId);
     }
 
@@ -412,7 +459,10 @@ public class EdService {
     private void finish(Live l, String status) {
         if (l.scheduled != null) l.scheduled.cancel(false);
         live = null;
-        tx.executeWithoutResult(s -> writeRecords(l.runId, l.sim, l.simStart, status));
+        tx.executeWithoutResult(s -> {
+            writeRecords(l.runId, l.sim, l.simStart, status);
+            if (l.mirror != null) writeRecords(l.mirrorRunId, l.mirror, l.simStart, status);
+        });
         log.info("ED run {} {} at simulated minute {}", l.runId, status.toLowerCase(), l.sim.now());
     }
 
@@ -531,11 +581,28 @@ public class EdService {
     // ------------------------------------------------------------------ helpers
 
     private RunStatus status(Live l) {
-        int now = l.sim.now();
-        return new RunStatus(l.runId, true, true, "RUNNING", l.sim.inputs().seed(), l.sim.inputs().traffic(), l.sim.policy(),
+        return status(l, l.sim, l.runId, l.mirrorRunId, null);
+    }
+
+    private RunStatus mirrorStatus(Live l) {
+        return status(l, l.mirror, l.mirrorRunId, null, l.runId);
+    }
+
+    private RunStatus status(Live l, EdSimulator sim, long runId, Long mirrorRunId, Long mirrorOf) {
+        int now = sim.now();
+        return new RunStatus(runId, true, true, "RUNNING", sim.inputs().seed(), sim.inputs().traffic(), sim.policy(),
                 l.speed, new EdViews.Time(now, clock(l.simStart).apply(now)),
-                l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), l.sim.horizon(), config.version(),
-                config.hash(), config.notice());
+                l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), sim.horizon(), config.version(),
+                config.hash(), config.notice(), mirrorRunId, mirrorOf);
+    }
+
+    private static void advance(Live l, int minute) {
+        l.sim.advanceTo(minute);
+        if (l.mirror != null) l.mirror.advanceTo(minute);
+    }
+
+    private static boolean finished(Live l) {
+        return l.sim.finished() && (l.mirror == null || l.mirror.finished());
     }
 
     private Live requireLive() {
