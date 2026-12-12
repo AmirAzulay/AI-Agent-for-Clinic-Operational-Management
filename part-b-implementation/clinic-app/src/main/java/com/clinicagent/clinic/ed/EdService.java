@@ -91,6 +91,7 @@ public class EdService {
         double minutesDue;
         // The AI agent: off on every new run until a manager turns it on, confirming the cost.
         boolean agentOn;
+        boolean agentUsed;
         boolean agentBusy;
         int agentWakes;
         int agentLastWake = -AGENT_MIN_GAP_MINUTES;
@@ -134,7 +135,8 @@ public class EdService {
 
     public record RunStatus(Long runId, boolean live, boolean running, String status, Long seed, Double traffic,
                             Policy policy, Double speed, EdViews.Time now, String simDate, int horizonMinute,
-                            String configVersion, String configHash, String notice, Long mirrorRunId, Long mirrorOf) {
+                            String configVersion, String configHash, String notice, Long mirrorRunId, Long mirrorOf,
+                            boolean agentUsed) {
     }
 
     public RunStatus start(StartRequest request, String user) {
@@ -293,7 +295,7 @@ public class EdService {
         Long last = jdbc.query("select id from ed_runs where mode = 'LIVE' and mirror_of is null order by id desc limit 1",
                 rs -> rs.next() ? rs.getLong(1) : null);
         return last == null ? new RunStatus(null, false, false, null, null, null, null, null, null, null,
-                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null) : runStatus(last);
+                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null, false) : runStatus(last);
     }
 
     // ------------------------------------------------------------------ the AI agent
@@ -339,6 +341,7 @@ public class EdService {
                 l.agentNote = "Turned off by " + user + " at " + clock(l.simStart).apply(l.sim.now());
             }
             l.agentOn = on;
+            if (on) l.agentUsed = true;
             log.info("ED agent {} for run {} by {}", on ? "on" : "off", actingId(l), user);
         } finally {
             lock.unlock();
@@ -575,18 +578,21 @@ public class EdService {
     }
 
     public record RunSummary(long id, String mode, Long comparisonId, long seed, double traffic, Policy policy,
-                             String status, Instant startedAt, Instant stoppedAt, int patients) {
+                             String status, Instant startedAt, Instant stoppedAt, int patients, Long mirrorOf, Long mirrorRunId,
+                             boolean agentUsed) {
     }
 
     public List<RunSummary> runs(int limit) {
         return jdbc.query("""
-                select r.*, (select count(*) from ed_patients p where p.run_id = r.id) as patients
+                select r.*, (select count(*) from ed_patients p where p.run_id = r.id) as patients,
+                       (select m.id from ed_runs m where m.mirror_of = r.id order by m.id limit 1) as mirror_run_id
                 from ed_runs r order by r.id desc limit ?
                 """, (rs, i) -> new RunSummary(rs.getLong("id"), rs.getString("mode"),
                 (Long) rs.getObject("comparison_id"), rs.getLong("seed"), rs.getDouble("traffic"),
                 new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
                 rs.getString("status"), rs.getTimestamp("started_at").toInstant(),
-                rs.getTimestamp("stopped_at") == null ? null : rs.getTimestamp("stopped_at").toInstant(), rs.getInt("patients")), limit);
+                rs.getTimestamp("stopped_at") == null ? null : rs.getTimestamp("stopped_at").toInstant(), rs.getInt("patients"),
+                (Long) rs.getObject("mirror_of"), (Long) rs.getObject("mirror_run_id"), rs.getString("agent_enabled_by") != null), limit);
     }
 
     public RunStatus runStatus(long runId) {
@@ -607,7 +613,7 @@ public class EdService {
                     new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
                     null, new EdViews.Time(now, clock(simStart).apply(now)), simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(),
                     rs.getInt("horizon_minutes"), rs.getString("config_version"), rs.getString("config_hash"), config.notice(),
-                    mirrorRunId, (Long) rs.getObject("mirror_of"));
+                    mirrorRunId, (Long) rs.getObject("mirror_of"), rs.getString("agent_enabled_by") != null);
         }, runId);
     }
 
@@ -771,7 +777,7 @@ public class EdService {
         return new RunStatus(runId, true, true, "RUNNING", sim.inputs().seed(), sim.inputs().traffic(), sim.policy(),
                 l.speed, new EdViews.Time(now, clock(l.simStart).apply(now)),
                 l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), sim.horizon(), config.version(),
-                config.hash(), config.notice(), mirrorRunId, mirrorOf);
+                config.hash(), config.notice(), mirrorRunId, mirrorOf, sim == actingSim(l) && l.agentUsed);
     }
 
     private static void advance(Live l, int minute) {

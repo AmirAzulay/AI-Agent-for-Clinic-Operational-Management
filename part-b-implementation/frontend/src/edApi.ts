@@ -11,7 +11,7 @@ export interface EdStatus {
   traffic: number | null; policy: Policy | null; speed: number | null; now: Time | null; simDate: string | null
   horizonMinute: number; configVersion: string; configHash: string; notice: string
   /** Run A of a mirrored day: its run B. Run B: the run A it mirrors. */
-  mirrorRunId: number | null; mirrorOf: number | null
+  mirrorRunId: number | null; mirrorOf: number | null; agentUsed: boolean
 }
 
 export interface EdEvent { minute: number; type: string; patientId: string | null; stage: string | null
@@ -53,7 +53,8 @@ export interface Journey {
 }
 
 export interface RunSummary { id: number; mode: 'LIVE' | 'BATCH'; comparisonId: number | null; seed: number; traffic: number
-  policy: Policy; status: string; startedAt: string; stoppedAt: string | null; patients: number }
+  policy: Policy; status: string; startedAt: string; stoppedAt: string | null; patients: number
+  mirrorOf: number | null; mirrorRunId: number | null; agentUsed: boolean }
 
 export interface SliceResult { slice: string; metric: string; baseline: Stat; candidate: Stat; medianDelta: number | null; verdict: string }
 export interface PairedResult { slice: string; metric: string; pairedPatients: number; medianDifference: number | null
@@ -149,6 +150,34 @@ export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
   OFF: 'Advisor off',
   SUGGEST: 'Advisor suggests',
   AUTO: 'Advisor acts (after checks)',
+}
+
+const TRAFFIC_WORD: Record<string, string> = { '1': 'normal', '1.4': 'congested', '1.8': 'heavy' }
+
+/**
+ * A run's name from what it is: its role in a mirrored day (Regular day / Smart ED), else its policy;
+ * the AI agent if it was turned on; the comparison it belongs to; traffic and seed.
+ * E.g. "Smart ED + AI agent · congested · seed 10".
+ */
+export function runName(r: { mode?: string; comparisonId?: number | null; seed: number | null; traffic: number | null
+  policy: Policy | null; mirrorOf?: number | null; mirrorRunId?: number | null; agentUsed?: boolean } | null): string {
+  if (!r) return ''
+  const p = r.policy
+  const short = p ? ({ SEQUENTIAL: 'Sequential', PARALLEL: 'Parallel', SMART: 'Smart order' }[p.diagnostics]
+    + (p.advisor === 'OFF' ? '' : p.advisor === 'AUTO' ? ' + auto advisor' : ' + advisor suggests')) : 'Run'
+  let base = r.mirrorRunId ? 'Regular day' : r.mirrorOf ? 'Smart ED' : short
+  if (r.mirrorRunId && p && (p.diagnostics !== 'SEQUENTIAL' || p.advisor !== 'OFF')) base += ` (${short})`
+  if (r.mirrorOf && p && (p.diagnostics !== 'SMART' || p.advisor !== 'OFF')) base += ` (${short})`
+  if (r.agentUsed) base += ' + AI agent'
+  const traffic = r.traffic == null ? '' : ` · ${TRAFFIC_WORD[String(r.traffic)] ?? `${r.traffic}×`}`
+  const prefix = r.mode === 'BATCH' && r.comparisonId ? `Comparison ${r.comparisonId} · ` : ''
+  return `${prefix}${base}${traffic} · seed ${r.seed}`
+}
+
+/** For run pickers: the name, then the id and status so repeats can be told apart. */
+export function runOption(r: RunSummary) {
+  const status = r.status === 'RUNNING' ? 'playing now' : r.status.toLowerCase()
+  return `${runName(r)} — #${r.id}, ${status}`
 }
 
 export function policyLabel(p: Policy | null) {

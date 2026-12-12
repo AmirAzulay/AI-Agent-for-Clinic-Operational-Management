@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from './api'
 import { Stat as StatCard } from './common'
 import {
-  ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
+  ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, runName, runOption, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
   type AgentStatus, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
@@ -79,12 +79,11 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
           <span className={`dot ${status?.running ? 'dot-live' : ''}`} aria-hidden />
           {status?.runId ? (
             <span>
-              <strong>{status.running ? 'ED run going' : `ED run ${status.status?.toLowerCase()}`}</strong>
-              {status.now && <> · {status.simDate} {status.now.clock}</>}
-              {' · '}{policyLabel(status.policy)} · {status.traffic}× traffic
+              <strong>{status.running ? 'Playing' : `Run ${status.status?.toLowerCase()}`}: {status.mirrorRunId
+                ? `Regular day vs Smart ED · ${runName(status).split(' · ').slice(1).join(' · ')}` : runName(status)}</strong>
+              {status.now && <> · {status.now.clock}</>}
               {status.running && status.speed && <> · {status.speed}× speed</>}
-              <span className="muted small"> · seed {status.seed} · run #{status.runId}
-                {status.mirrorRunId && <> · mirrored by run B #{status.mirrorRunId}</>}</span>
+              <span className="muted small"> · {status.mirrorRunId ? `runs #${status.runId} and #${status.mirrorRunId}` : `run #${status.runId}`}</span>
             </span>
           ) : <span><strong>No ED run yet.</strong></span>}
         </div>
@@ -288,7 +287,8 @@ function FlowPanel({ token, runId, side, isManager, running, status, guard, relo
     <div className={side ? `mirror-side side-${side.toLowerCase()}` : undefined}>
       {side && (
         <section className={`card side-title side-title-${side.toLowerCase()}`}>
-          <h2>{side === 'A' ? 'Run A · Regular day' : 'Run B · Smart ED'} <span className="muted small">#{runId}</span></h2>
+          <h2>{side === 'A' ? 'Run A' : 'Run B'} · {runStatus ? runName(runStatus) : side === 'A' ? 'Regular day' : 'Smart ED'}
+            {' '}<span className="muted small">#{runId}</span></h2>
           <p className="small">{policyLabel(runStatus?.policy ?? null)}
             {side === 'A' ? ' · nobody intervenes' : ' · actions by the manager, the advisor or the agent apply here'}</p>
         </section>
@@ -648,7 +648,8 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   const runOptions = [...runs]
   if (status?.runId && !runs.some((r) => r.id === status.runId)) {
     runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
-      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0 })
+      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0,
+      mirrorOf: status.mirrorOf, mirrorRunId: status.mirrorRunId, agentUsed: status.agentUsed })
   }
   const chosenShown = patientId != null && filtered.some((p) => p.patientId === patientId)
 
@@ -675,7 +676,7 @@ function JourneyView({ token, status, guard, link, onPatient }: {
             <select value={runId ?? ''} onChange={(e) => { setRunId(Number(e.target.value)); setJourney(null) }}>
               {runOptions.map((r) => (
                 <option key={r.id} value={r.id}>
-                  #{r.id} · {r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed {r.seed} · {r.traffic}× · {policyLabel(r.policy)} · {r.status.toLowerCase()}
+                  {runOption(r)}
                 </option>
               ))}
             </select>
@@ -905,7 +906,8 @@ function SummaryView({ token, status, guard, onPatient }: {
   const runOptions = [...runs]
   if (status?.runId && !runs.some((r) => r.id === status.runId)) {
     runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
-      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0 })
+      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0,
+      mirrorOf: status.mirrorOf, mirrorRunId: status.mirrorRunId, agentUsed: status.agentUsed })
   }
   const rows = summary ? [...summary.rows].sort((a, b) => {
     const x = SORT_VALUE[sort.key](a), y = SORT_VALUE[sort.key](b)
@@ -936,7 +938,7 @@ function SummaryView({ token, status, guard, onPatient }: {
             <select value={runId ?? ''} onChange={(e) => setRunId(Number(e.target.value))}>
               {runOptions.map((r) => (
                 <option key={r.id} value={r.id}>
-                  #{r.id} · {r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed {r.seed} · {r.traffic}× · {policyLabel(r.policy)} · {r.status.toLowerCase()}
+                  {runOption(r)}
                 </option>
               ))}
             </select>
@@ -1092,7 +1094,7 @@ function MeasureTable({ title, measures, pair, note }: { title: string; measures
     <section className="card" aria-label={title}>
       <h2>{title}</h2>
       <table className="table">
-        <thead><tr><th>Measure</th><th className="num">Run A #{pair.a.runId}</th><th className="num">Run B #{pair.b.runId}</th>
+        <thead><tr><th>Measure</th><th className="num" title={runName(pair.a)}>A · {runName(pair.a).split(' · ')[0]}</th><th className="num" title={runName(pair.b)}>B · {runName(pair.b).split(' · ')[0]}</th>
           <th className="num">Difference (B − A)</th></tr></thead>
         <tbody>
           {measures.map((m) => (
@@ -1155,8 +1157,7 @@ function PairView({ token, status, guard, onPatient }: {
     return () => clearInterval(timer)
   }, [guard, token, a, b, live])
 
-  const label = (r: RunSummary) =>
-    `#${r.id} · ${r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed ${r.seed} · ${r.traffic}× · ${policyLabel(r.policy)} · ${r.status.toLowerCase()}`
+  const label = runOption
   const patients = pair ? pair.patients.filter((p) => !onlyDiffering || p.differs) : []
   const outcome = (o: string | null, still: boolean, t: number | null) =>
     o == null ? 'not arrived yet' : `${OUTCOME[o]} · ${minutes(t)}${still ? ' so far' : ''}`
@@ -1190,8 +1191,8 @@ function PairView({ token, status, guard, onPatient }: {
           <section className="card" aria-label="Are they comparable">
             <h2>{pair.sameInputs ? 'Same patients in both runs' : 'Different patients'}{' '}
               <span className={`badge ${pair.sameInputs ? 'status-normal' : 'status-warning'}`}>{pair.sameInputs ? 'paired' : 'not paired'}</span></h2>
-            <p className="small">Run A: #{pair.a.runId} · seed {pair.a.seed} · {pair.a.traffic}× · {policyLabel(pair.a.policy)} · at {pair.a.now?.clock}
-              <br />Run B: #{pair.b.runId} · seed {pair.b.seed} · {pair.b.traffic}× · {policyLabel(pair.b.policy)} · at {pair.b.now?.clock}</p>
+            <p className="small">Run A: <strong>{runName(pair.a)}</strong> · #{pair.a.runId} · {policyLabel(pair.a.policy)} · at {pair.a.now?.clock}
+              <br />Run B: <strong>{runName(pair.b)}</strong> · #{pair.b.runId} · {policyLabel(pair.b.policy)} · at {pair.b.now?.clock}</p>
             <p className="small"><strong>What differs in the settings:</strong>{' '}
               {pair.differences.length === 0 ? 'nothing; any difference below comes from actions taken during the runs.' : pair.differences.join(' · ')}</p>
             {pair.warnings.map((w) => <p key={w} className="error small">{w}</p>)}
@@ -1200,7 +1201,7 @@ function PairView({ token, status, guard, onPatient }: {
           <section className="card" aria-label="Totals">
             <h2>Totals</h2>
             <table className="table">
-              <thead><tr><th>Measure</th><th className="num">Run A #{pair.a.runId}</th><th className="num">Run B #{pair.b.runId}</th>
+              <thead><tr><th>Measure</th><th className="num" title={runName(pair.a)}>A · {runName(pair.a).split(' · ')[0]}</th><th className="num" title={runName(pair.b)}>B · {runName(pair.b).split(' · ')[0]}</th>
                 <th className="num">Difference (B − A)</th></tr></thead>
               <tbody>
                 {pair.measures.map((m) => (
@@ -1240,8 +1241,8 @@ function PairView({ token, status, guard, onPatient }: {
           </section>
 
           <div className="columns">
-            <section className="card" aria-label="Actions in run A"><h2>Actions in run A #{pair.a.runId}</h2><ActionList actions={pair.actionsA} /></section>
-            <section className="card" aria-label="Actions in run B"><h2>Actions in run B #{pair.b.runId}</h2><ActionList actions={pair.actionsB} /></section>
+            <section className="card" aria-label="Actions in run A"><h2>Actions in run A · {runName(pair.a)}</h2><ActionList actions={pair.actionsA} /></section>
+            <section className="card" aria-label="Actions in run B"><h2>Actions in run B · {runName(pair.b)}</h2><ActionList actions={pair.actionsB} /></section>
           </div>
 
           {pair.sameInputs && (
