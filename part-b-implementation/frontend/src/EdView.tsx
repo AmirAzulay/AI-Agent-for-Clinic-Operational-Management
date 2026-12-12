@@ -426,7 +426,13 @@ function JourneyView({ token, status, guard, link, onPatient }: {
 
   useEffect(() => { guard(() => edApi.runs(token)).then((r) => r && setRuns(r)) }, [guard, token, status?.runId])
   useEffect(() => { if (runId == null && status?.runId) setRunId(status.runId) }, [runId, status?.runId])
-  useEffect(() => { if (link) { setRunId(link.runId); setQuery(link.patientId) } }, [link])
+  // Only when the URL points at another patient: the parent re-renders every few seconds with a new
+  // link object, and resetting the box then would undo the user's typing.
+  const linkRun = link?.runId
+  const linkPatient = link?.patientId
+  useEffect(() => {
+    if (linkRun != null && linkPatient) { setRunId(linkRun); setQuery(linkPatient) }
+  }, [linkRun, linkPatient])
 
   useEffect(() => {
     if (runId == null) return
@@ -442,7 +448,10 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   }, [guard, token, runId, patientId, liveRun])
 
   const q = query.trim().toUpperCase()
-  const matches = patients.filter((p) => !q || p.patientId.toUpperCase().includes(q)).slice(0, 40)
+  const filtered = patients.filter((p) => !q || p.patientId.toUpperCase().includes(q))
+  const noMatch = q !== '' && filtered.length === 0
+  // Nothing matches: show the default list rather than nothing.
+  const matches = (noMatch ? patients : filtered).slice(0, 40)
   const runOptions = [...runs]
   if (status?.runId && !runs.some((r) => r.id === status.runId)) {
     runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
@@ -476,7 +485,8 @@ function JourneyView({ token, status, guard, link, onPatient }: {
                 {p.patientId} <LevelBadge level={p.priorityLevel} />
               </button>
             ))}
-            {patients.length > matches.length && <span className="muted small">{patients.length - matches.length} more; type to filter</span>}
+            {noMatch && <span className="muted small">No patient matches “{query.trim()}”; showing all patients.</span>}
+            {!noMatch && filtered.length > matches.length && <span className="muted small">{filtered.length - matches.length} more; type to filter</span>}
           </div>
         )}
       </section>
