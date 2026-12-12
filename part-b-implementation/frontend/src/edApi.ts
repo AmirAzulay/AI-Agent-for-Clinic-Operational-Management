@@ -64,6 +64,8 @@ export interface ComparisonReport { configVersion: string; configHash: string; s
 export interface StoredComparison { id: number; createdAt: string; createdBy: string; runsStored: boolean; runIds: number[]; report: ComparisonReport }
 export interface ListedComparison { id: number; createdAt: string; createdBy: string; request: Record<string, unknown> }
 
+export interface Finding { id: number; createdAt: string; runId: number | null; comparisonId: number | null; author: string; text: string }
+
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
 
 export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number }
@@ -91,6 +93,8 @@ export const edApi = {
   compare: (t: string, body: CompareRequest) => request<StoredComparison>('/api/ed/comparisons', json(body), t),
   comparisons: (t: string) => request<ListedComparison[]>('/api/ed/comparisons', {}, t),
   comparison: (t: string, id: number) => request<StoredComparison>(`/api/ed/comparisons/${id}`, {}, t),
+  findings: (t: string, target: { runId?: number; comparisonId?: number }) =>
+    request<Finding[]>(`/api/ed/findings?${target.runId ? `runId=${target.runId}` : `comparisonId=${target.comparisonId}`}`, {}, t),
 }
 
 export const POLICY_LABEL: Record<Diagnostics, string> = {

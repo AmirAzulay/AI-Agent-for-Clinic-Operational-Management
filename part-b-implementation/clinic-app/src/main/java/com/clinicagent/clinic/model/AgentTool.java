@@ -16,5 +16,9 @@ public enum AgentTool {
     /** ED workflow: open a standby station, after the backend's checks. */
     ED_OPEN_STATION,
     /** ED workflow: record a suggestion for staff review; changes nothing. */
-    ED_SUGGEST
+    ED_SUGGEST,
+    /** ED workflow: read stored runs, metrics, journeys or comparisons; changes nothing. */
+    ED_READ_HISTORY,
+    /** ED workflow: write a conclusion about a run or a comparison; changes no simulation. */
+    ED_WRITE_FINDING
 }

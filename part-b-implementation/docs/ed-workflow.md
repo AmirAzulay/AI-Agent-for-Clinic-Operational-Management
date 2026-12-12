@@ -21,7 +21,7 @@ discharge or inpatient transfer. Priority, workflow gates and resource limits mu
 | Paired policy comparison | `ed/EdComparison.java`, `ed/EdComparisonService.java` |
 | Live runs, persistence, HTTP API (`/api/ed/**`) | `ed/EdService.java`, `ed/EdController.java` |
 | Tables: `ed_runs`, `ed_patients`, `ed_stage_records`, `ed_events`, `ed_comparisons` | `db/migration/V9__ed_workflow.sql` |
-| Agent tools (MCP): `get_ed_state`, `open_ed_station`, `suggest_ed_action` | `agent/EdToolService.java`, `agent/McpClinicTools.java` |
+| Agent tools (MCP): live `get_ed_state`, `open_ed_station`, `suggest_ed_action`; history `list_ed_runs`, `get_ed_run_metrics`, `get_ed_patient_journey`, `get_ed_comparison`; conclusions `write_ed_finding` | `agent/EdToolService.java`, `agent/McpClinicTools.java`, `ed/EdFindings.java`, `db/migration/V10__ed_agent_findings.sql` |
 | Dashboard tab "ED workflow": Live flow, Patient journey, Run comparison | `frontend/src/EdView.tsx`, `frontend/src/edApi.ts` |
 | Tests | `ed/EdSimulatorTest.java` (10, pure), `ed/EdApiTest.java` (6, PostgreSQL + HTTP) |
 
@@ -74,6 +74,13 @@ executed and rejected actions with their reason and actor.
 | Open a standby station | manager (`POST /api/ed/actions/open-station`), agent (`open_ed_station`), advisor in AUTO | run going · station exists · is standby · not already open · some stage uses its type · **an eligible, available staff member is free to work it** ("adds no capacity" otherwise) · queue at or above the synthetic trigger |
 | Mark staff/station available/unavailable | manager only | run going · resource exists · state actually changes |
 | Suggest something for staff | agent (`suggest_ed_action`) | run going · text length |
+| Write a finding (a conclusion about one run or comparison; changes no simulation) | agent (`write_ed_finding`) | exactly one target · the run or comparison exists · 20–4000 characters |
+
+The agent reads with tools, never from the database directly:
+- `get_ed_state` reads the live run from the backend's memory, the same source the dashboard uses.
+- `list_ed_runs`, `get_ed_run_metrics`, `get_ed_patient_journey` and `get_ed_comparison` read stored runs and comparisons. Comparison runs are replayed from their seed.
+
+Every read is logged as `ED_READ_HISTORY` in `ai_actions`. Findings are stored in `ed_findings` and shown to staff under the run's metrics and under the comparison.
 
 A rejected action changes nothing. It is logged as `ACTION_REJECTED` plus `REVIEW_REQUESTED`, so it
 becomes an auditable request for staff review. Every agent call is also written to `ai_actions` with its

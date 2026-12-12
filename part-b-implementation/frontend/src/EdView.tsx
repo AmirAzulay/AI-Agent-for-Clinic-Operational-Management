@@ -4,8 +4,29 @@ import { Stat as StatCard } from './common'
 import {
   ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
-  type ListedComparison, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type Finding, type ListedComparison, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
+
+/** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
+function Findings({ token, runId, comparisonId, guard }: { token: string; runId?: number; comparisonId?: number; guard: Guard }) {
+  const [list, setList] = useState<Finding[]>([])
+  useEffect(() => {
+    guard(() => edApi.findings(token, { runId, comparisonId })).then((f) => f && setList(f))
+  }, [guard, token, runId, comparisonId])
+  return (
+    <section className="card" aria-label="Agent findings">
+      <h2>Agent findings <span className="muted small">written by the AI agent about this {runId ? 'run' : 'comparison'}; synthetic data, not clinical advice</span></h2>
+      {list.length === 0 ? <p className="muted small">No findings yet.</p> : (
+        <ul className="findings">
+          {list.map((f) => (
+            <li key={f.id}><span className="muted small">#{f.id} · {new Date(f.createdAt).toLocaleString()} · {f.author.toLowerCase()}</span>
+              <p>{f.text}</p></li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
 
 export type EdSection = 'flow' | 'journey' | 'compare'
 
@@ -462,6 +483,7 @@ function JourneyView({ token, status, guard, link, onPatient }: {
 
       {journey && patientId ? <JourneyDetail journey={journey} /> : <p className="muted center">Pick a patient to see their journey.</p>}
       {metrics && <RunMetricsPanel metrics={metrics} />}
+      {runId != null && <Findings token={token} runId={runId} guard={guard} />}
     </>
   )
 }
@@ -666,6 +688,7 @@ function CompareView({ token, isManager, guard }: { token: string; isManager: bo
         )}
       </section>
       {result && <ComparisonResult stored={result} />}
+      {result && <Findings token={token} comparisonId={result.id} guard={guard} />}
     </>
   )
 }

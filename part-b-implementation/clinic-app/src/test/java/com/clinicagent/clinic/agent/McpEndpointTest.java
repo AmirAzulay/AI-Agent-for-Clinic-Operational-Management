@@ -109,7 +109,8 @@ class McpEndpointTest extends PostgresIntegrationTest {
         tools.forEach(t -> names.add(t.path("name").asText()));
         assertThat(names).containsExactlyInAnyOrder("get_clinic_state", "open_room", "create_alert",
                 "escalate_department_status", "request_medication_restock", "write_summary",
-                "get_ed_state", "open_ed_station", "suggest_ed_action");
+                "get_ed_state", "open_ed_station", "suggest_ed_action",
+                "list_ed_runs", "get_ed_run_metrics", "get_ed_patient_journey", "get_ed_comparison", "write_ed_finding");
 
         JsonNode state = body(post(AGENT_TOKEN, sessionId, """
                 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_clinic_state","arguments":{}}}"""));

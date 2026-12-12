@@ -261,6 +261,59 @@ class EdApiTest extends PostgresIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void theAgentReadsHistoryAndWritesFindingsOnlyThroughCheckedTools() {
+        String manager = manager();
+        long liveRun = startRun(manager, 2, 1.0, "OFF");
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=240", null, JsonNode.class);
+        call(manager, HttpMethod.POST, "/api/ed/runs/stop", null, JsonNode.class);
+        JsonNode stored = call(manager, HttpMethod.POST, "/api/ed/comparisons",
+                Map.of("seedCount", 2, "trafficLevels", List.of(1.0)), JsonNode.class);
+        long comparisonId = stored.path("id").asLong();
+        long batchRun = stored.path("runIds").get(0).asLong();
+        String reportBefore = stored.path("report").toString();
+
+        // Reading.
+        ToolResult runs = edTools.listEdRuns(null);
+        assertThat(runs.executed()).isTrue();
+        assertThat((List<?>) runs.details().get("runs")).as("1 live + 2 seeds × 2 policies").hasSize(5);
+        ToolResult metrics = edTools.getEdRunMetrics(liveRun);
+        assertThat(metrics.executed()).isTrue();
+        assertThat(((EdService.MetricsView) metrics.details().get("metrics")).all().counts().arrived()).isPositive();
+        assertThat(edTools.getEdPatientJourney(batchRun, "ED-0001").executed()).as("a comparison run is replayed").isTrue();
+        assertThat(edTools.getEdComparison(comparisonId).executed()).isTrue();
+        assertThat(edTools.getEdRunMetrics(999_999L).result()).contains("no ED run 999999");
+        assertThat(edTools.getEdPatientJourney(liveRun, "ED-9999").result()).contains("no patient ED-9999");
+
+        // Writing: every check, then two valid findings.
+        assertThat(edTools.writeEdFinding(null, null, "A finding with no target at all.").result()).contains("exactly one target");
+        assertThat(edTools.writeEdFinding(liveRun, comparisonId, "A finding about two things at once.").result()).contains("exactly one target");
+        assertThat(edTools.writeEdFinding(999_999L, null, "A finding about a run that does not exist.").result()).contains("no ED run");
+        assertThat(edTools.writeEdFinding(liveRun, null, "too short").result()).contains("at least 20");
+        ToolResult onComparison = edTools.writeEdFinding(null, comparisonId,
+                "Parallel diagnostics shortened completed stays on the with-diagnostics route; walkouts did not fall.");
+        ToolResult onRun = edTools.writeEdFinding(liveRun, null,
+                "Physicians were the bottleneck from late morning: first assessment had the longest queue.");
+        assertThat(onComparison.executed()).isTrue();
+        assertThat(onRun.executed()).isTrue();
+
+        // Staff read the findings next to the comparison and the run.
+        String staff = token("staff@clinic.local", "staff123");
+        JsonNode forComparison = call(staff, HttpMethod.GET, "/api/ed/findings?comparisonId=" + comparisonId, null, JsonNode.class);
+        assertThat(forComparison).hasSize(1);
+        assertThat(forComparison.get(0).path("author").asText()).isEqualTo("AGENT");
+        assertThat(forComparison.get(0).path("text").asText()).startsWith("Parallel diagnostics");
+        assertThat(call(staff, HttpMethod.GET, "/api/ed/findings?runId=" + liveRun, null, JsonNode.class)).hasSize(1);
+
+        // Every attempt is logged; nothing about the simulation changed.
+        assertThat(jdbc.queryForList("select executed from ai_actions where tool = 'ED_WRITE_FINDING' order by id", Boolean.class))
+                .containsExactly(false, false, false, false, true, true);
+        assertThat(jdbc.queryForObject("select count(*) from ai_actions where tool = 'ED_READ_HISTORY'", Integer.class)).isEqualTo(6);
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/comparisons/" + comparisonId, null, JsonNode.class).path("report").toString())
+                .isEqualTo(reportBefore);
+    }
+
+    @Test
     void theClinicDemoKeepsWorkingWhileAnEdRunGoes() {
         String manager = manager();
         long edRun = startRun(manager, 4, 1.0, "SUGGEST");

@@ -45,10 +45,12 @@ public class EdController {
 
     private final EdService ed;
     private final EdComparisonService comparisons;
+    private final EdFindings findings;
 
-    public EdController(EdService ed, EdComparisonService comparisons) {
+    public EdController(EdService ed, EdComparisonService comparisons, EdFindings findings) {
         this.ed = ed;
         this.comparisons = comparisons;
+        this.findings = findings;
     }
 
     // ------------------------------------------------------------------ config and runs
@@ -127,23 +129,16 @@ public class EdController {
         return EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
     }
 
-    public record MetricsView(EdViews.Time at, boolean live, String notice, EdMetrics.RunMetrics all,
-                              Map<String, EdMetrics.RunMetrics> slices) {
+    @GetMapping("/runs/{runId}/metrics")
+    public EdService.MetricsView metrics(@PathVariable long runId) {
+        return ed.metrics(runId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ED run " + runId + " not found"));
     }
 
-    @GetMapping("/runs/{runId}/metrics")
-    public MetricsView metrics(@PathVariable long runId) {
-        EdService.RunView v = view(runId);
-        Map<String, Predicate<EdRecords.PatientRecord>> slices = new LinkedHashMap<>();
-        slices.put("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway()));
-        slices.put("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway()));
-        slices.put("Priority levels 1–2", p -> p.level() <= 2);
-        slices.put("Priority level 3", p -> p.level() == 3);
-        slices.put("Priority levels 4–5", p -> p.level() >= 4);
-        Map<String, EdMetrics.RunMetrics> bySlice = new LinkedHashMap<>();
-        slices.forEach((name, test) -> bySlice.put(name, EdMetrics.of(ed.config(), v.records(), v.nowMinute(), test)));
-        return new MetricsView(new EdViews.Time(v.nowMinute(), v.clock().apply(v.nowMinute())), v.live(), ed.config().notice(),
-                EdMetrics.of(ed.config(), v.records(), v.nowMinute()), bySlice);
+    /** Written conclusions (from the agent) about a run or a comparison. */
+    @GetMapping("/findings")
+    public List<EdFindings.Finding> findings(@RequestParam(required = false) Long runId,
+                                             @RequestParam(required = false) Long comparisonId) {
+        return findings.list(runId, comparisonId);
     }
 
     @GetMapping("/runs/{runId}/patients")

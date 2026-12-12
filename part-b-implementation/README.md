@@ -279,7 +279,8 @@ To try the tools by hand, point any MCP client at `http://localhost:8080/mcp` wi
 A separate, selectable ED simulation sits next to the clinic demo: the **ED workflow** tab and
 `/api/ed/**`. It covers synthetic patients through registration, triage, vitals, first clinician, optional
 lab and imaging, and discharge or inpatient transfer, with a per-patient journey, a live flow view and paired
-policy comparisons. Three more MCP tools come with it: `get_ed_state`, `open_ed_station` and `suggest_ed_action`.
+policy comparisons. Eight more MCP tools come with it. Live: `get_ed_state`, `open_ed_station` and `suggest_ed_action`. History (read-only):
+`list_ed_runs`, `get_ed_run_metrics`, `get_ed_patient_journey` and `get_ed_comparison`. Conclusions: `write_ed_finding`.
 The data is synthetic only. See [docs/ed-workflow.md](docs/ed-workflow.md) for the design, how to run it, the
 measured results, traceability, assumptions and open questions, and
 [docs/requirements-refinement-draft.md](docs/requirements-refinement-draft.md) for the project-book draft.

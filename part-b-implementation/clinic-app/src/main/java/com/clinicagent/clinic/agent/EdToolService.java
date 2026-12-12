@@ -2,6 +2,8 @@ package com.clinicagent.clinic.agent;
 
 import com.clinicagent.clinic.domain.AiAction;
 import com.clinicagent.clinic.domain.AiActionRepository;
+import com.clinicagent.clinic.ed.EdComparisonService;
+import com.clinicagent.clinic.ed.EdFindings;
 import com.clinicagent.clinic.ed.EdService;
 import com.clinicagent.clinic.ed.EdViews;
 import com.clinicagent.clinic.model.AgentTool;
@@ -28,11 +30,96 @@ public class EdToolService {
     private final EdService ed;
     private final AiActionRepository actions;
     private final AgentRunService agentRuns;
+    private final EdComparisonService comparisons;
+    private final EdFindings findings;
 
-    public EdToolService(EdService ed, AiActionRepository actions, AgentRunService agentRuns) {
+    public EdToolService(EdService ed, AiActionRepository actions, AgentRunService agentRuns,
+                         EdComparisonService comparisons, EdFindings findings) {
         this.ed = ed;
         this.actions = actions;
         this.agentRuns = agentRuns;
+        this.comparisons = comparisons;
+        this.findings = findings;
+    }
+
+    // ---------------------------------------------------------------- history (read-only)
+
+    /** Recent ED runs (live and comparison runs) with their settings and status. */
+    @Transactional
+    public ToolResult listEdRuns(Integer limit) {
+        int n = limit == null ? 20 : Math.max(1, Math.min(limit, 100));
+        List<EdService.RunSummary> runs = ed.runs(n);
+        logRead(Map.of("view", "runs", "limit", n), "OK: " + runs.size() + " runs");
+        return ToolResult.done(runs.size() + " ED runs, newest first. BATCH runs belong to a comparison and are replayed "
+                + "from their seed when opened.", Map.of("runs", runs, "comparisons", comparisons.list(10)));
+    }
+
+    /** Counts with denominators, medians and p90s, per stage and per route and priority slice. */
+    @Transactional
+    public ToolResult getEdRunMetrics(Long runId) {
+        if (runId == null) return rejectedRead(Map.of("view", "metrics"), "runId is required");
+        Optional<EdService.MetricsView> m = ed.metrics(runId);
+        if (m.isEmpty()) return rejectedRead(Map.of("view", "metrics", "edRunId", runId), "no ED run " + runId);
+        logRead(Map.of("view", "metrics", "edRunId", runId), "OK");
+        return ToolResult.done("Metrics of ED run " + runId + " in simulated minutes (synthetic data).",
+                Map.of("metrics", m.get(), "findings", findings.list(runId, null)));
+    }
+
+    /** One synthetic patient's journey: every stage with times, waits, staff, station and delay reason. */
+    @Transactional
+    public ToolResult getEdPatientJourney(Long runId, String patientId) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("view", "journey");
+        params.put("edRunId", runId);
+        params.put("patientId", patientId);
+        if (runId == null || patientId == null || patientId.isBlank()) return rejectedRead(params, "runId and patientId are required");
+        Optional<EdService.RunView> v = ed.view(runId);
+        if (v.isEmpty()) return rejectedRead(params, "no ED run " + runId);
+        Optional<EdViews.Journey> j = EdViews.journey(ed.config(), v.get().records(), patientId.strip(), v.get().nowMinute(), v.get().clock());
+        if (j.isEmpty()) return rejectedRead(params, "no patient " + patientId + " in ED run " + runId);
+        logRead(params, "OK");
+        return ToolResult.done("Journey of " + j.get().patientId() + " in ED run " + runId + ".", Map.of("journey", j.get()));
+    }
+
+    /** A stored paired comparison: per-arm counts, slices, paired results, worse subgroups, limitations. */
+    @Transactional
+    public ToolResult getEdComparison(Long comparisonId) {
+        if (comparisonId == null) return rejectedRead(Map.of("view", "comparison"), "comparisonId is required");
+        Optional<EdComparisonService.Stored> c = comparisons.find(comparisonId);
+        if (c.isEmpty()) return rejectedRead(Map.of("view", "comparison", "comparisonId", comparisonId), "no comparison " + comparisonId);
+        logRead(Map.of("view", "comparison", "comparisonId", comparisonId), "OK");
+        return ToolResult.done("Comparison " + comparisonId + " (synthetic data, identical inputs in both arms).",
+                Map.of("comparison", c.get(), "findings", findings.list(null, comparisonId)));
+    }
+
+    // ---------------------------------------------------------------- findings (write)
+
+    /** Saves the agent's conclusion about one run or one comparison, after the backend's checks. */
+    @Transactional
+    public ToolResult writeEdFinding(Long runId, Long comparisonId, String finding) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("edRunId", runId);
+        params.put("comparisonId", comparisonId);
+        String text = finding == null ? "" : finding.strip();
+        Optional<String> rejection = findings.check(runId, comparisonId, text);
+        if (rejection.isPresent()) {
+            log(AgentTool.ED_WRITE_FINDING, params, text, rejection.get(), false);
+            return ToolResult.rejected(rejection.get());
+        }
+        long id = findings.save(runId, comparisonId, "AGENT", text);
+        params.put("findingId", id);
+        log(AgentTool.ED_WRITE_FINDING, params, text, "OK: finding " + id, true);
+        return ToolResult.done("Finding " + id + " saved for " + (runId != null ? "ED run " + runId : "comparison " + comparisonId)
+                + ". Staff see it next to that run or comparison.", Map.of("findingId", id));
+    }
+
+    private void logRead(Map<String, Object> params, String outcome) {
+        log(AgentTool.ED_READ_HISTORY, params, "read ED history: " + params.get("view"), outcome, true);
+    }
+
+    private ToolResult rejectedRead(Map<String, Object> params, String why) {
+        log(AgentTool.ED_READ_HISTORY, params, "read ED history: " + params.get("view"), why, false);
+        return ToolResult.rejected(why);
     }
 
     /** What the agent sees: the flow, the bottleneck, resources, open exceptions and recent decisions. */

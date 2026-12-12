@@ -118,6 +118,51 @@ public class McpClinicTools {
         return edTools.suggestEdAction(suggestion);
     }
 
+    @McpTool(name = "list_ed_runs", description = """
+            Stored synthetic ED runs, newest first, with seed, traffic, policy and status, plus the latest \
+            comparisons. Use it to find run and comparison ids for the other ED history tools. Read-only.""")
+    public ToolResult listEdRuns(@McpToolParam(description = "How many runs, 1–100 (default 20)", required = false) Integer limit) {
+        return edTools.listEdRuns(limit);
+    }
+
+    @McpTool(name = "get_ed_run_metrics", description = """
+            Metrics of one ED run in simulated minutes: counts with denominators (arrived, completed, walked \
+            out, still in the ED), arrival→triage, arrival→first clinician, length of stay, wait and service \
+            per stage (median and p90 only where the sample allows), synthetic target violations, the same \
+            per route and priority slice, and findings already written. Read-only.""")
+    public ToolResult getEdRunMetrics(@McpToolParam(description = "ED run id from list_ed_runs") Long runId) {
+        return edTools.getEdRunMetrics(runId);
+    }
+
+    @McpTool(name = "get_ed_patient_journey", description = """
+            One synthetic patient's journey in an ED run: every stage with queued/start/end times, wait, \
+            duration, staff, station and why it waited, time per area and total time in the ED. Read-only.""")
+    public ToolResult getEdPatientJourney(
+            @McpToolParam(description = "ED run id") Long runId,
+            @McpToolParam(description = "Synthetic patient id, e.g. ED-0026") String patientId) {
+        return edTools.getEdPatientJourney(runId, patientId);
+    }
+
+    @McpTool(name = "get_ed_comparison", description = """
+            A stored paired comparison of two ED policies on identical synthetic inputs: per-arm counts, \
+            walkouts, throughput, medians and p90 by route and priority, per-patient paired changes, the \
+            subgroups that got worse, limitations, and findings already written. Read-only.""")
+    public ToolResult getEdComparison(@McpToolParam(description = "Comparison id from list_ed_runs") Long comparisonId) {
+        return edTools.getEdComparison(comparisonId);
+    }
+
+    @McpTool(name = "write_ed_finding", description = """
+            Write a conclusion about exactly one ED run or one comparison, for staff to read next to it. \
+            Cite the numbers you used (with their n) and say what got worse as well as what got better. \
+            It changes no simulation. Synthetic data only: never claim real-world effects or give clinical \
+            advice. 20–4000 characters.""")
+    public ToolResult writeEdFinding(
+            @McpToolParam(description = "ED run id, or leave empty when writing about a comparison", required = false) Long runId,
+            @McpToolParam(description = "Comparison id, or leave empty when writing about a run", required = false) Long comparisonId,
+            @McpToolParam(description = "The finding, with the evidence it rests on") String finding) {
+        return edTools.writeEdFinding(runId, comparisonId, finding);
+    }
+
     private static <E extends Enum<E>> E parse(Class<E> type, String value) {
         if (value == null) return null;
         try {

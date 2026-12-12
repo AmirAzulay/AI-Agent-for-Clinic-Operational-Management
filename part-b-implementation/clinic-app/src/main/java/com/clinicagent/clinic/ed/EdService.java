@@ -28,7 +28,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ScheduledFuture;
@@ -276,6 +278,26 @@ public class EdService {
             lock.unlock();
         }
         return load(runId);
+    }
+
+    /** Run metrics for all patients and per route and priority slice, in simulated minutes. */
+    public record MetricsView(EdViews.Time at, boolean live, String notice, EdMetrics.RunMetrics all,
+                              Map<String, EdMetrics.RunMetrics> slices) {
+    }
+
+    public Optional<MetricsView> metrics(long runId) {
+        return view(runId).map(v -> {
+            Map<String, java.util.function.Predicate<PatientRecord>> slices = new LinkedHashMap<>();
+            slices.put("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway()));
+            slices.put("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway()));
+            slices.put("Priority levels 1–2", p -> p.level() <= 2);
+            slices.put("Priority level 3", p -> p.level() == 3);
+            slices.put("Priority levels 4–5", p -> p.level() >= 4);
+            Map<String, EdMetrics.RunMetrics> bySlice = new LinkedHashMap<>();
+            slices.forEach((name, test) -> bySlice.put(name, EdMetrics.of(config, v.records(), v.nowMinute(), test)));
+            return new MetricsView(new EdViews.Time(v.nowMinute(), v.clock().apply(v.nowMinute())), v.live(), config.notice(),
+                    EdMetrics.of(config, v.records(), v.nowMinute()), bySlice);
+        });
     }
 
     /** The live run's id, or the latest run's, for "current run" views. */
