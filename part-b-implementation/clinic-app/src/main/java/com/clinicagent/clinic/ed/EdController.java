@@ -141,6 +141,16 @@ public class EdController {
         return findings.list(runId, comparisonId);
     }
 
+    /** Totals for a run: per patient, per stage and per area; optional filters by level and outcome. */
+    @GetMapping("/runs/{runId}/summary")
+    public EdViews.Summary summary(@PathVariable long runId, @RequestParam(required = false) List<Integer> levels,
+                                   @RequestParam(required = false) List<String> outcomes) {
+        EdService.RunView v = view(runId);
+        return EdViews.summary(ed.config(), v.records(), v.nowMinute(), v.clock(),
+                levels == null ? java.util.Set.of() : java.util.Set.copyOf(levels),
+                outcomes == null ? java.util.Set.of() : java.util.Set.copyOf(outcomes));
+    }
+
     @GetMapping("/runs/{runId}/patients")
     public List<EdViews.PatientRow> patients(@PathVariable long runId, @RequestParam(required = false) String q) {
         EdService.RunView v = view(runId);

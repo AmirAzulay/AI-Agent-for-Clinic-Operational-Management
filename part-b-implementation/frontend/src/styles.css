@@ -383,3 +383,7 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .journey-filters .patient-select { grid-column: 1 / -1; }
 .id-entry { display: flex; gap: 8px; }
 .id-entry input { flex: 1; }
+.table th.sortable { cursor: pointer; user-select: none; }
+.table th.sortable:hover { color: var(--text); }
+.table-scroll { overflow-x: auto; }
+.stack { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }

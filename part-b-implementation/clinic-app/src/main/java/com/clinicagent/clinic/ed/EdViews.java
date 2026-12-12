@@ -148,6 +148,96 @@ public final class EdViews {
                              Integer minutesInEd, Integer lengthOfStayMinutes) {
     }
 
+    // ------------------------------------------------------------------ run summary
+
+    /** One patient's totals in the run summary, in simulated minutes. */
+    public record PatientTotals(String patientId, int priorityLevel, String outcome, Time arrivedAt, Time departedAt,
+                                int timeInEdMinutes, boolean stillInEd, int waitMinutes, int serviceMinutes,
+                                int resultOrBedMinutes, Integer arrivalToTriageMinutes,
+                                Integer arrivalToFirstClinicianMinutes, String currentStage) {
+    }
+
+    /** One stage over the selected patients: how many reached it, total and average wait and service. */
+    public record StageTotals(String stage, String label, String area, String kind, int patients,
+                              int totalWaitMinutes, Double averageWaitMinutes, Integer longestWaitMinutes,
+                              int totalServiceMinutes, Double averageServiceMinutes, int waitingNow) {
+    }
+
+    public record AreaTotals(String area, int patients, int waitMinutes, int serviceMinutes, int resultOrBedMinutes) {
+    }
+
+    public record Summary(Time at, int patients, int completed, int walkedOut, int stillInEd, int totalTimeInEdMinutes,
+                          int totalWaitMinutes, int totalServiceMinutes, int totalResultOrBedMinutes,
+                          Double averageTimeInEdMinutes, Double averageWaitMinutes, Double averageServiceMinutes,
+                          List<PatientTotals> rows, List<StageTotals> stages, List<AreaTotals> areas, String note) {
+    }
+
+    /**
+     * Totals over the patients of a run that match the filters, built from the same per-patient
+     * journeys as the journey view, so the two always agree. Empty filters mean all.
+     */
+    public static Summary summary(EdConfig config, RunRecords records, int nowMinute, IntFunction<String> clock,
+                                  Set<Integer> levels, Set<String> outcomes) {
+        List<Journey> journeys = records.patients().stream()
+                .filter(p -> levels.isEmpty() || levels.contains(p.level()))
+                .filter(p -> outcomes.isEmpty() || outcomes.contains(p.outcome().name()))
+                .map(p -> journey(config, records, p.patientId(), nowMinute, clock).orElseThrow())
+                .toList();
+        List<PatientTotals> rows = journeys.stream().map(j -> new PatientTotals(j.patientId(), j.priorityLevel(), j.outcome(),
+                j.arrivedAt(), j.departedAt(), j.lengthOfStayMinutes() != null ? j.lengthOfStayMinutes() : j.minutesInEdSoFar(),
+                j.departedAt() == null, j.totalWaitMinutes(), j.totalServiceMinutes(), j.totalResultOrBedMinutes(),
+                j.arrivalToTriageMinutes(), j.arrivalToFirstClinicianMinutes(), j.currentStage())).toList();
+
+        List<StageTotals> stages = new ArrayList<>();
+        for (var e : config.stages().entrySet()) {
+            List<JourneyStage> at = journeys.stream().flatMap(j -> j.stages().stream())
+                    .filter(st -> st.stage().equals(e.getKey()) && st.readyAt() != null).toList();
+            if (at.isEmpty()) continue;
+            List<Integer> waits = at.stream().map(JourneyStage::waitMinutes).filter(w -> w != null).toList();
+            List<Integer> services = at.stream().map(JourneyStage::serviceMinutes).filter(v -> v != null).toList();
+            int waitingNow = (int) at.stream().filter(st -> "WAITING".equals(st.status())).count();
+            stages.add(new StageTotals(e.getKey(), e.getValue().label(), e.getValue().area(), e.getValue().kind().name(),
+                    at.size(), sum(waits), avg(waits), waits.stream().max(Integer::compare).orElse(null),
+                    sum(services), avg(services), waitingNow));
+        }
+
+        Map<String, int[]> byArea = new LinkedHashMap<>();
+        for (Journey j : journeys) {
+            Set<String> reached = j.stages().stream().filter(st -> st.readyAt() != null).map(JourneyStage::area)
+                    .collect(Collectors.toSet());
+            for (AreaTime a : j.byArea()) {
+                if (!reached.contains(a.area())) continue; // routed there but not arrived yet
+                int[] t = byArea.computeIfAbsent(a.area(), k -> new int[4]);
+                t[0]++;
+                t[1] += a.waitMinutes();
+                t[2] += a.serviceMinutes();
+                t[3] += a.resultOrBedMinutes();
+            }
+        }
+        List<AreaTotals> areas = byArea.entrySet().stream()
+                .map(e -> new AreaTotals(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2], e.getValue()[3])).toList();
+
+        List<Integer> inEd = rows.stream().map(PatientTotals::timeInEdMinutes).toList();
+        List<Integer> waits = rows.stream().map(PatientTotals::waitMinutes).toList();
+        List<Integer> services = rows.stream().map(PatientTotals::serviceMinutes).toList();
+        int completed = (int) rows.stream().filter(r -> r.outcome().equals("DISCHARGED") || r.outcome().equals("ADMITTED")).count();
+        int walked = (int) rows.stream().filter(r -> r.outcome().equals("WALKED_OUT")).count();
+        return new Summary(time(nowMinute, clock), rows.size(), completed, walked, rows.size() - completed - walked,
+                sum(inEd), sum(waits), sum(services), rows.stream().mapToInt(PatientTotals::resultOrBedMinutes).sum(),
+                avg(inEd), avg(waits), avg(services), rows, stages, areas,
+                "Simulated minutes, synthetic patients. Time in the ED counts patients still in the ED up to now and "
+                        + "walkouts up to when they left. Waits and services of parallel stages can overlap, so per-patient "
+                        + "parts can add up to more than the time in the ED.");
+    }
+
+    private static int sum(List<Integer> values) {
+        return values.stream().mapToInt(Integer::intValue).sum();
+    }
+
+    private static Double avg(List<Integer> values) {
+        return values.isEmpty() ? null : Math.round(values.stream().mapToInt(Integer::intValue).average().orElse(0) * 10) / 10.0;
+    }
+
     public static List<PatientRow> patients(EdConfig config, RunRecords records, int nowMinute, String query,
                                             IntFunction<String> clock) {
         Map<String, String> current = new LinkedHashMap<>();

@@ -64,6 +64,18 @@ export interface ComparisonReport { configVersion: string; configHash: string; s
 export interface StoredComparison { id: number; createdAt: string; createdBy: string; runsStored: boolean; runIds: number[]; report: ComparisonReport }
 export interface ListedComparison { id: number; createdAt: string; createdBy: string; request: Record<string, unknown> }
 
+export interface PatientTotals { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time; departedAt: Time | null
+  timeInEdMinutes: number; stillInEd: boolean; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number
+  arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null; currentStage: string | null }
+export interface StageTotals { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; patients: number
+  totalWaitMinutes: number; averageWaitMinutes: number | null; longestWaitMinutes: number | null
+  totalServiceMinutes: number; averageServiceMinutes: number | null; waitingNow: number }
+export interface AreaTotals { area: string; patients: number; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number }
+export interface RunSummaryView { at: Time; patients: number; completed: number; walkedOut: number; stillInEd: number
+  totalTimeInEdMinutes: number; totalWaitMinutes: number; totalServiceMinutes: number; totalResultOrBedMinutes: number
+  averageTimeInEdMinutes: number | null; averageWaitMinutes: number | null; averageServiceMinutes: number | null
+  rows: PatientTotals[]; stages: StageTotals[]; areas: AreaTotals[]; note: string }
+
 export interface Finding { id: number; createdAt: string; runId: number | null; comparisonId: number | null; author: string; text: string }
 
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
@@ -93,6 +105,9 @@ export const edApi = {
   compare: (t: string, body: CompareRequest) => request<StoredComparison>('/api/ed/comparisons', json(body), t),
   comparisons: (t: string) => request<ListedComparison[]>('/api/ed/comparisons', {}, t),
   comparison: (t: string, id: number) => request<StoredComparison>(`/api/ed/comparisons/${id}`, {}, t),
+  summary: (t: string, runId: number, levels: number[], outcomes: string[]) =>
+    request<RunSummaryView>(`/api/ed/runs/${runId}/summary?${[...levels.map((l) => `levels=${l}`),
+      ...outcomes.map((o) => `outcomes=${o}`)].join('&')}`, {}, t),
   findings: (t: string, target: { runId?: number; comparisonId?: number }) =>
     request<Finding[]>(`/api/ed/findings?${target.runId ? `runId=${target.runId}` : `comparisonId=${target.comparisonId}`}`, {}, t),
 }

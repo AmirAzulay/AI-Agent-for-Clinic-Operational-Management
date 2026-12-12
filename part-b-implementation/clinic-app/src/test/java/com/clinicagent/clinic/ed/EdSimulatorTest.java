@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -123,6 +124,29 @@ class EdSimulatorTest {
         assertThat(journey.totalWaitMinutes()).as("3 for registration + 0 triage + 5 assessment + 0 discharge").isEqualTo(8);
         assertThat(journey.totalServiceMinutes()).isEqualTo(25);
         assertThat(journey.byArea()).extracting(EdViews.AreaTime::area).containsExactly("Reception", "Triage", "Exam area");
+
+        // Run summary: A waited 0 and was served 25; B waited 8 (3 registration + 5 assessment), served 25.
+        EdViews.Summary summary = EdViews.summary(config, r, 240, minute -> "m" + minute, Set.of(), Set.of());
+        assertThat(summary.patients()).isEqualTo(2);
+        assertThat(summary.completed()).isEqualTo(2);
+        assertThat(summary.totalTimeInEdMinutes()).isEqualTo(25 + 33);
+        assertThat(summary.totalWaitMinutes()).isEqualTo(8);
+        assertThat(summary.totalServiceMinutes()).isEqualTo(50);
+        assertThat(summary.averageTimeInEdMinutes()).isEqualTo(29.0);
+        assertThat(summary.rows()).extracting(EdViews.PatientTotals::waitMinutes).containsExactly(0, 8);
+        EdViews.StageTotals registration = summary.stages().getFirst();
+        assertThat(registration.stage()).isEqualTo("REGISTRATION");
+        assertThat(registration.patients()).isEqualTo(2);
+        assertThat(registration.totalWaitMinutes()).isEqualTo(3);
+        assertThat(registration.longestWaitMinutes()).isEqualTo(3);
+        assertThat(registration.totalServiceMinutes()).isEqualTo(10);
+        assertThat(summary.stages()).filteredOn(s -> s.stage().equals("FIRST_ASSESSMENT"))
+                .extracting(EdViews.StageTotals::totalWaitMinutes).containsExactly(5);
+        assertThat(summary.areas()).extracting(EdViews.AreaTotals::area).containsExactly("Reception", "Triage", "Exam area");
+        assertThat(EdViews.summary(config, r, 240, minute -> "m" + minute, Set.of(1), Set.of()).patients())
+                .as("level filter").isZero();
+        assertThat(EdViews.summary(config, r, 240, minute -> "m" + minute, Set.of(), Set.of("DISCHARGED")).patients())
+                .as("outcome filter").isEqualTo(2);
     }
 
     /**

@@ -4,7 +4,7 @@ import { Stat as StatCard } from './common'
 import {
   ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
-  type Finding, type ListedComparison, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type Finding, type ListedComparison, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -28,9 +28,13 @@ function Findings({ token, runId, comparisonId, guard }: { token: string; runId?
   )
 }
 
-export type EdSection = 'flow' | 'journey' | 'compare'
+export type EdSection = 'flow' | 'journey' | 'summary' | 'compare'
 
 const REFRESH_MS = 2000
+
+const SECTION_LABEL: Record<EdSection, string> = {
+  flow: 'Live flow', journey: 'Patient journey', summary: 'Run summary', compare: 'Run comparison',
+}
 
 /** The ED workflow tab: live flow, patient journey and run comparison. Synthetic data only. */
 export default function EdView({ token, isManager, section, onSection, onUnauthorized, journeyLink }: {
@@ -87,9 +91,9 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
           IDs, priority levels, routes, durations and targets are generated or configured for the demonstration.
         </p>
         <nav className="subtabs" aria-label="ED views">
-          {(['flow', 'journey', 'compare'] as EdSection[]).map((s) => (
+          {(['flow', 'journey', 'summary', 'compare'] as EdSection[]).map((s) => (
             <button key={s} className={section === s ? 'subtab active' : 'subtab'} onClick={() => onSection(s)}>
-              {s === 'flow' ? 'Live flow' : s === 'journey' ? 'Patient journey' : 'Run comparison'}
+              {SECTION_LABEL[s]}
             </button>
           ))}
         </nav>
@@ -98,6 +102,7 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
       {section === 'flow' && <FlowView token={token} isManager={isManager} status={status} guard={guard}
                                          reload={loadStatus} onPatient={openJourney} />}
       {section === 'journey' && <JourneyView token={token} status={status} guard={guard} link={journeyLink} onPatient={openJourney} />}
+      {section === 'summary' && <SummaryView token={token} status={status} guard={guard} onPatient={openJourney} />}
       {section === 'compare' && <CompareView token={token} isManager={isManager} guard={guard} />}
     </>
   )
@@ -677,6 +682,179 @@ function RunMetricsPanel({ metrics: m }: { metrics: MetricsView }) {
       <p className="muted small">Walkouts: {m.all.walkoutRate}. Synthetic targets (not clinical): {m.all.targets.map((t) =>
         `${t.name} > ${t.syntheticMinutes} min: ${t.violations} of ${t.denominator}`).join('; ')}. A median needs 5 values and a p90 20.</p>
     </section>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- run summary
+
+type SortKey = 'patientId' | 'priorityLevel' | 'outcome' | 'arrived' | 'timeInEdMinutes' | 'waitMinutes' | 'serviceMinutes'
+  | 'resultOrBedMinutes' | 'arrivalToTriageMinutes' | 'arrivalToFirstClinicianMinutes'
+
+const SORT_VALUE: Record<SortKey, (r: PatientTotals) => number | string> = {
+  patientId: (r) => r.patientId, priorityLevel: (r) => r.priorityLevel, outcome: (r) => OUTCOME[r.outcome],
+  arrived: (r) => r.arrivedAt.minute, timeInEdMinutes: (r) => r.timeInEdMinutes, waitMinutes: (r) => r.waitMinutes,
+  serviceMinutes: (r) => r.serviceMinutes, resultOrBedMinutes: (r) => r.resultOrBedMinutes,
+  arrivalToTriageMinutes: (r) => r.arrivalToTriageMinutes ?? -1,
+  arrivalToFirstClinicianMinutes: (r) => r.arrivalToFirstClinicianMinutes ?? -1,
+}
+
+/** Totals for one run: waiting, being served, results or bed, per patient, per stage and per area. */
+function SummaryView({ token, status, guard, onPatient }: {
+  token: string; status: EdStatus | null; guard: Guard; onPatient: (runId: number, patientId: string) => void
+}) {
+  const [runs, setRuns] = useState<RunSummary[]>([])
+  const [runId, setRunId] = useState<number | null>(status?.runId ?? null)
+  const [severity, setSeverity] = useState<SeverityFilter>('ALL')
+  const [state, setState] = useState<StateFilter>('ALL')
+  const [summary, setSummary] = useState<RunSummaryView | null>(null)
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'waitMinutes', desc: true })
+  const liveRun = status?.running && status.runId === runId
+
+  useEffect(() => { guard(() => edApi.runs(token)).then((r) => r && setRuns(r)) }, [guard, token, status?.runId])
+  useEffect(() => { if (runId == null && status?.runId) setRunId(status.runId) }, [runId, status?.runId])
+  useEffect(() => {
+    if (runId == null) return
+    const levels = severity === 'ALL' ? [] : SEVERITY_FILTER[severity]
+    const outcomes = state === 'ALL' ? [] : STATE_FILTER[state]
+    const load = () => guard(() => edApi.summary(token, runId, levels, outcomes)).then((s) => s && setSummary(s))
+    load()
+    if (!liveRun) return
+    const timer = setInterval(load, REFRESH_MS * 2)
+    return () => clearInterval(timer)
+  }, [guard, token, runId, severity, state, liveRun])
+
+  const runOptions = [...runs]
+  if (status?.runId && !runs.some((r) => r.id === status.runId)) {
+    runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
+      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0 })
+  }
+  const rows = summary ? [...summary.rows].sort((a, b) => {
+    const x = SORT_VALUE[sort.key](a), y = SORT_VALUE[sort.key](b)
+    const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))
+    return sort.desc ? -c : c
+  }) : []
+  const th = (key: SortKey, label: string, num = true) => (
+    <th className={`${num ? 'num' : ''} sortable`} onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : num })}>
+      {label}{sort.key === key ? (sort.desc ? ' ▼' : ' ▲') : ''}
+    </th>
+  )
+  const hours = (m: number) => m >= 120 ? ` (${(m / 60).toFixed(1)} h)` : ''
+
+  return (
+    <>
+      <section className="card simulation" aria-label="Summary filters">
+        <h2>Run summary {summary && <span className="muted small">at {summary.at.clock}{liveRun ? ' (live, updating)' : ''}</span>}</h2>
+        <div className="simulation-controls journey-filters">
+          <label>Run
+            <select value={runId ?? ''} onChange={(e) => setRunId(Number(e.target.value))}>
+              {runOptions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  #{r.id} · {r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed {r.seed} · {r.traffic}× · {policyLabel(r.policy)} · {r.status.toLowerCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>Severity (synthetic priority)
+            <select value={severity} onChange={(e) => setSeverity(e.target.value as SeverityFilter)}>
+              {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => <option key={k} value={k}>{SEVERITY_LABEL[k]}</option>)}
+            </select>
+          </label>
+          <label>Status
+            <select value={state} onChange={(e) => setState(e.target.value as StateFilter)}>
+              {(Object.keys(STATE_LABEL) as StateFilter[]).map((k) => <option key={k} value={k}>{STATE_LABEL[k]}</option>)}
+            </select>
+          </label>
+        </div>
+      </section>
+
+      {!summary ? <p className="muted center">{runId ? 'Loading…' : 'Start an ED run first.'}</p> : summary.patients === 0
+        ? <p className="muted center">No patient matches these filters.</p> : (
+        <>
+          <div className="stats-row">
+            <StatCard label={`Patients: ${summary.completed} completed · ${summary.walkedOut} walked out · ${summary.stillInEd} still in the ED`}
+                      value={summary.patients} />
+            <StatCard label={`Total time in the ED${hours(summary.totalTimeInEdMinutes)} · average ${minutes(summary.averageTimeInEdMinutes)} per patient`}
+                      value={minutes(summary.totalTimeInEdMinutes)} />
+            <StatCard label={`Total waiting for staff or rooms${hours(summary.totalWaitMinutes)} · average ${minutes(summary.averageWaitMinutes)} per patient`}
+                      value={minutes(summary.totalWaitMinutes)} tone={summary.totalWaitMinutes > 0 ? 'warn' : undefined} />
+            <StatCard label={`Total being served${hours(summary.totalServiceMinutes)} · average ${minutes(summary.averageServiceMinutes)} per patient`}
+                      value={minutes(summary.totalServiceMinutes)} />
+            <StatCard label={`Total waiting for results or a bed${hours(summary.totalResultOrBedMinutes)}`} value={minutes(summary.totalResultOrBedMinutes)} />
+          </div>
+
+          <div className="stack">
+            <section className="card" aria-label="Per stage">
+              <h2>Per stage</h2>
+              <table className="table">
+                <thead><tr><th>Stage</th><th className="num">Patients</th><th className="num">Total wait</th><th className="num">Avg wait</th>
+                  <th className="num">Longest wait</th><th className="num">Total service</th><th className="num">Avg service</th>
+                  <th className="num">Waiting now</th></tr></thead>
+                <tbody>
+                  {summary.stages.map((s) => (
+                    <tr key={s.stage}>
+                      <td>{s.label}<div className="muted small">{s.area}{s.kind === 'DELAY' ? ' · results or bed, no staff' : ''}</div></td>
+                      <td className="num">{s.patients}</td>
+                      <td className="num">{s.kind === 'DELAY' ? '—' : minutes(s.totalWaitMinutes)}</td>
+                      <td className="num">{s.kind === 'DELAY' ? '—' : minutes(s.averageWaitMinutes)}</td>
+                      <td className="num">{s.kind === 'DELAY' ? '—' : minutes(s.longestWaitMinutes)}</td>
+                      <td className="num">{minutes(s.totalServiceMinutes)}</td>
+                      <td className="num">{minutes(s.averageServiceMinutes)}</td>
+                      <td className="num">{s.kind === 'DELAY' ? '—' : s.waitingNow}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+            <section className="card" aria-label="Per area">
+              <h2>Per area</h2>
+              <table className="table">
+                <thead><tr><th>Area</th><th className="num">Patients</th><th className="num">Waiting</th><th className="num">Served</th>
+                  <th className="num">Results / bed</th><th className="num">Total</th></tr></thead>
+                <tbody>
+                  {summary.areas.map((a) => (
+                    <tr key={a.area}><td>{a.area}</td><td className="num">{a.patients}</td><td className="num">{minutes(a.waitMinutes)}</td>
+                      <td className="num">{minutes(a.serviceMinutes)}</td><td className="num">{minutes(a.resultOrBedMinutes)}</td>
+                      <td className="num"><strong>{minutes(a.waitMinutes + a.serviceMinutes + a.resultOrBedMinutes)}</strong></td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </div>
+
+          <section className="card" aria-label="Per patient">
+            <h2>Per patient <span className="muted small">click a column to sort · click an ID for the full journey</span></h2>
+            <div className="table-scroll">
+              <table className="table">
+                <thead><tr>
+                  {th('patientId', 'Patient', false)}{th('priorityLevel', 'Severity', false)}{th('outcome', 'Status', false)}
+                  {th('arrived', 'Arrived', false)}<th>Left</th>
+                  {th('timeInEdMinutes', 'Time in ED')}{th('waitMinutes', 'Waiting')}{th('serviceMinutes', 'Served')}
+                  {th('resultOrBedMinutes', 'Results / bed')}{th('arrivalToTriageMinutes', 'To triage')}
+                  {th('arrivalToFirstClinicianMinutes', 'To first clinician')}
+                </tr></thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.patientId}>
+                      <td><button className="link" onClick={() => runId != null && onPatient(runId, r.patientId)}>{r.patientId}</button></td>
+                      <td><LevelBadge level={r.priorityLevel} /></td>
+                      <td className="small">{OUTCOME[r.outcome]}{r.stillInEd && r.currentStage ? <div className="muted">{r.currentStage}</div> : null}</td>
+                      <td>{r.arrivedAt.clock}</td><td>{r.departedAt?.clock ?? '—'}</td>
+                      <td className="num">{minutes(r.timeInEdMinutes)}{r.stillInEd ? ' so far' : ''}</td>
+                      <td className="num">{minutes(r.waitMinutes)}</td>
+                      <td className="num">{minutes(r.serviceMinutes)}</td>
+                      <td className="num">{minutes(r.resultOrBedMinutes)}</td>
+                      <td className="num">{minutes(r.arrivalToTriageMinutes)}</td>
+                      <td className="num">{minutes(r.arrivalToFirstClinicianMinutes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <p className="muted small">{summary.note}</p>
+        </>
+      )}
+    </>
   )
 }
 
