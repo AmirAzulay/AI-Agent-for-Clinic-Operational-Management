@@ -17,7 +17,13 @@ public final class EdRecords {
 
     public enum StageStatus { PENDING, WAITING, IN_SERVICE, DONE, CANCELLED }
 
-    public enum Diagnostics { SEQUENTIAL, PARALLEL }
+    /**
+     * How a parallel group's branches run. SEQUENTIAL: branch n waits for branch n-1. PARALLEL: the
+     * patient waits in every ready branch and goes to whichever frees first. SMART: like PARALLEL,
+     * but when several are free at once the patient goes to the one estimated to finish the whole
+     * group earliest. None of them adds, skips or reorders anything outside an any-order group.
+     */
+    public enum Diagnostics { SEQUENTIAL, PARALLEL, SMART }
 
     public enum AdvisorMode { OFF, SUGGEST, AUTO }
 

@@ -45,9 +45,10 @@ public final class EdRunPair {
                        List<Action> actionsA, List<Action> actionsB, String note) {
     }
 
-    private static final Set<String> ACTION_TYPES = Set.of("ACTION_EXECUTED", "ACTION_REJECTED", "SUGGESTION",
+    private static final Set<String> ACTION_TYPES = Set.of("ACTION_EXECUTED", "ACTION_REJECTED", "SUGGESTION", "ROUTED",
             "SUGGESTION_BLOCKED", "REVIEW_REQUESTED", "RESOURCE_AVAILABLE", "RESOURCE_UNAVAILABLE", "RESOURCE_GOING_OFF");
-    private static final Set<String> NOT_A_DECISION = Set.of("SYSTEM", "SCHEDULE");
+    /** Not counted as decisions: system notes, the shift schedule, and SMART's routine routing (one per choice). */
+    private static final Set<String> NOT_A_DECISION = Set.of("SYSTEM", "SCHEDULE", "SMART_ORDER");
 
     public static Pair compare(EdConfig config, EdService.RunStatus sa, EdService.RunView va,
                                EdService.RunStatus sb, EdService.RunView vb) {

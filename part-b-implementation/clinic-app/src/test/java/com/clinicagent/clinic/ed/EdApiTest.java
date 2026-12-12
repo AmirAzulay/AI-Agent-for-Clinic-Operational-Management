@@ -142,6 +142,9 @@ class EdApiTest extends PostgresIntegrationTest {
                     .isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/comparisons", HttpMethod.POST, with(t, Map.of()), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/actions/route", HttpMethod.POST,
+                    with(t, Map.of("patientId", "ED-0001", "stage", "IMAGING", "reason", "trying without the manager role")),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/runs/restart", HttpMethod.POST, with(t, null), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/runs", HttpMethod.DELETE, with(t, null), String.class).getStatusCode())
@@ -296,6 +299,58 @@ class EdApiTest extends PostgresIntegrationTest {
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(rest.exchange("/api/ed/run-pairs?a=" + a + "&b=999999", HttpMethod.GET, with(staff, null), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    /** A patient of the run waiting, right now, for at least two stations of the diagnostics group. */
+    private String waitingForLabAndImaging(String token, long runId) {
+        for (JsonNode p : call(token, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients", null, JsonNode.class)) {
+            if (!p.path("outcome").asText().equals("IN_PROGRESS")) continue;
+            JsonNode journey = call(token, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients/" + p.path("patientId").asText(),
+                    null, JsonNode.class);
+            long ready = 0;
+            for (JsonNode st : journey.path("stages")) {
+                if (List.of("LAB_DRAW", "TRANSFER_TO_IMAGING", "IMAGING").contains(st.path("stage").asText())
+                        && st.path("status").asText().equals("WAITING")) ready++;
+            }
+            if (ready >= 2) return p.path("patientId").asText();
+        }
+        return null;
+    }
+
+    @Test
+    void smartOrderRunsAreStoredAndTheAgentRoutesOnlyThroughTheCheckedTool() {
+        String manager = manager();
+        JsonNode started = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1, "traffic", 1.8,
+                "diagnostics", "SMART", "advisor", "OFF", "autoTick", false), JsonNode.class);
+        long runId = started.path("runId").asLong();
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=120", null, JsonNode.class);
+
+        // A patient waiting for both a lab sample and imaging can be routed; only the order changes.
+        String routable = null;
+        for (int step = 0; step < 120 && routable == null; step++) {
+            routable = waitingForLabAndImaging(manager, runId);
+            if (routable == null) call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=5", null, JsonNode.class);
+        }
+        assertThat(routable).as("seed 1 at heavy traffic has a patient waiting for both lab and imaging").isNotNull();
+        // Refused: not on the route / not in an any-order group / unknown patient. Each attempt is logged.
+        assertThat(edTools.routeEdPatient(routable, "CT_SCAN", "the X-ray queue is long, try a CT").result())
+                .contains("not on " + routable + "'s route");
+        assertThat(edTools.routeEdPatient(routable, "REASSESSMENT", "reassess first to free the bay").result())
+                .contains("not in an any-order group");
+        assertThat(edTools.routeEdPatient("ED-9999", "IMAGING", "route an unknown patient").result()).contains("unknown patient");
+        ToolResult routed = edTools.routeEdPatient(routable, "LAB_DRAW", "imaging queue is long; take the lab sample first");
+        assertThat(routed.executed()).as(routed.result()).isTrue();
+
+        assertThat(jdbc.queryForList("select executed from ai_actions where tool = 'ED_ROUTE_PATIENT' order by id", Boolean.class))
+                .containsExactly(false, false, false, true);
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=1440", null, JsonNode.class);
+        assertThat(jdbc.queryForObject("select diagnostics_policy from ed_runs where id = ?", String.class, runId)).isEqualTo("SMART");
+        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and type = 'ROUTED' and actor = 'SMART_ORDER'",
+                Integer.class, runId)).as("SMART's own choices are logged").isPositive();
+        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and actor = 'AGENT' and type = 'ACTION_EXECUTED'"
+                + " and patient_id = ?", Integer.class, runId, routable)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ? and patient_id = ? and status <> 'DONE'",
+                Integer.class, runId, routable)).as("every required stage still happened").isZero();
     }
 
     @Test

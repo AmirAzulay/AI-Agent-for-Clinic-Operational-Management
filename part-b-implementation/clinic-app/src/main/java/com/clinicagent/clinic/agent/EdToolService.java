@@ -19,8 +19,9 @@ import java.util.Optional;
  * The agent's ED tools, in the pattern of {@link ClinicToolService}: the backend validates every
  * call against the live ED state (through {@link EdService}, which applies the same checks to the
  * advisor and to managers), and every call is logged as an {@code ai_actions} row with its
- * explanation and outcome. The agent can read, open a standby station, or leave a suggestion; it
- * cannot assign urgency, order tests, start stages or move patients, because no such tool exists.
+ * explanation and outcome. The agent can read, open a standby station, choose which ready station of
+ * an any-order group a patient takes first, or leave a suggestion; it cannot assign urgency, order
+ * or skip tests, start stages or move a patient past a gate, because no such tool exists.
  */
 @Service
 public class EdToolService {
@@ -138,6 +139,9 @@ public class EdToolService {
         return new EdStateView(status.running(), status.runId(), status.now() == null ? null : status.now().clock(),
                 ed.config().notice(), flow, List.of(
                 "open_ed_station: open a STANDBY station (XR-2) when its queue is at the synthetic trigger and an eligible person is free",
+                "route_ed_patient: send a patient to one READY station of an any-order group first (e.g. X-ray before "
+                        + "the lab sample); only the order changes, the request lapses after "
+                        + com.clinicagent.clinic.ed.EdSimulator.ROUTE_HOLD_LIMIT_MINUTES + " min",
                 "suggest_ed_action: anything else, for staff review; changes nothing"));
     }
 
@@ -154,6 +158,20 @@ public class EdToolService {
         }
         log(AgentTool.ED_OPEN_STATION, params, explanation, "OK: " + outcome.message(), true);
         return ToolResult.done(outcome.message(), Map.of("simClock", outcome.simTime().clock()));
+    }
+
+    @Transactional
+    public ToolResult routeEdPatient(String patientId, String stage, String reason) {
+        EdService.ActionOutcome outcome = ed.routePatient(patientId, stage, reason, AGENT);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("patientId", patientId);
+        params.put("stage", stage);
+        params.put("edRunId", outcome.runId());
+        String explanation = reason == null ? "" : reason.strip();
+        log(AgentTool.ED_ROUTE_PATIENT, params, explanation, outcome.executed() ? "OK: " + outcome.message() : outcome.message(),
+                outcome.executed());
+        return outcome.executed() ? ToolResult.done(outcome.message(), Map.of("simClock", outcome.simTime().clock()))
+                : ToolResult.rejected(outcome.message());
     }
 
     @Transactional

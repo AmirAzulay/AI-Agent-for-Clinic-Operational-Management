@@ -215,6 +215,16 @@ public class EdController {
         return ed.openStation(body.stationId(), body.reason(), new EdService.Actor("MANAGER", auth.getName()));
     }
 
+    public record RouteRequest(@NotBlank String patientId, @NotBlank String stage, @NotBlank String reason) {
+    }
+
+    /** A manager picks which ready station of an any-order group a patient takes first; same checks as the agent. */
+    @PostMapping("/actions/route")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.ActionOutcome route(@Valid @RequestBody RouteRequest body, Authentication auth) {
+        return ed.routePatient(body.patientId(), body.stage(), body.reason(), new EdService.Actor("MANAGER", auth.getName()));
+    }
+
     public record AvailabilityRequest(@NotBlank String resourceId, @NotNull Boolean available, @NotBlank String reason) {
     }
 

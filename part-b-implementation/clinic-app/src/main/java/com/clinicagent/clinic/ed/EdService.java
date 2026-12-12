@@ -266,6 +266,10 @@ public class EdService {
         return act(sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
     }
 
+    public ActionOutcome routePatient(String patientId, String stage, String reason, Actor actor) {
+        return act(sim -> sim.routePatient(patientId, stage, actor.label(), withName(reason, actor)));
+    }
+
     public ActionOutcome suggest(String text, Actor actor) {
         return act(sim -> sim.suggest(actor.label(), withName(text, actor)));
     }

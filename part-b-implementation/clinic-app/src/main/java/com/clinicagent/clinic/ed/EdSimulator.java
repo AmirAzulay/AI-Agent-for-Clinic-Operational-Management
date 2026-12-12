@@ -35,8 +35,12 @@ import java.util.stream.Collectors;
  *   <li>a SERVICE stage needs the patient (who can be in one service at a time), one free, on-shift
  *       person holding the stage's qualification and, if listed, one free open station of its type,
  *       all allocated together or not at all;</li>
- *   <li>stages in a parallel group overlap only under the PARALLEL policy and only if the group
- *       allows it; otherwise branch n waits for branch n-1;</li>
+ *   <li>stages in a parallel group overlap only under the PARALLEL or SMART policy and only if the
+ *       group allows it; otherwise branch n waits for branch n-1;</li>
+ *   <li>within such an any-order group, SMART sends a free patient to the free station that is
+ *       estimated to finish the whole group earliest, and a routing action may ask for one ready
+ *       station first; neither adds, skips or passes a gate, and SMART never leaves a free station
+ *       unused to wait for a busy one;</li>
  *   <li>waiting patients are served by synthetic priority level, then by how long the stage has
  *       been ready, then by arrival order; no preemption;</li>
  *   <li>when nobody eligible is available the queue is left intact and an exception is raised.</li>
@@ -54,7 +58,7 @@ public final class EdSimulator {
                                String busyStage, int busyMinutes) {
     }
 
-    private enum EvType { ARRIVAL, STAGE_END, AVAILABILITY, WALKOUT_DUE, ADVISOR_CHECK }
+    private enum EvType { ARRIVAL, STAGE_END, AVAILABILITY, WALKOUT_DUE, ADVISOR_CHECK, ROUTE_LAPSE }
 
     private record Ev(int time, long seq, EvType type, PatientInput input, Pat patient, Stg stage, String resource,
                       boolean available, String note) {
@@ -100,6 +104,10 @@ public final class EdSimulator {
         Integer firstClinician;
         boolean walkoutDue;
         boolean routeRevealed;
+        /** A routing request (manager or agent): this ready stage first, until the given minute. */
+        String preferredStage;
+        int preferredUntil;
+        String preferredBy;
 
         Pat(PatientInput in, int index) {
             this.in = in;
@@ -259,6 +267,36 @@ public final class EdSimulator {
         return new ActionResult(true, resourceId + (available ? " available" : " unavailable"));
     }
 
+    /**
+     * Asks that a patient take one ready station of an any-order group first (for at most
+     * {@value #ROUTE_HOLD_LIMIT_MINUTES} minutes). It changes only the order among stations the
+     * patient must visit anyway; {@link EdActionValidator#route} rejects anything else.
+     */
+    public ActionResult routePatient(String patientId, String stageCode, String actor, String reason) {
+        Pat p = patientId == null ? null : byId.get(patientId.strip());
+        Stg s = p == null || stageCode == null ? null : p.stage(stageCode.strip());
+        String group = s == null ? null : step(p, s).group();
+        int others = s == null || group == null ? 0 : (int) readyInGroup(p, group).stream().filter(x -> x != s).count();
+        Optional<String> rejection = EdActionValidator.reason(reason).or(() -> EdActionValidator.route(new EdActionValidator.RouteCheck(
+                !finished(), patientId, p != null, p != null && p.outcome == Outcome.IN_PROGRESS, stageCode, s != null,
+                s == null ? null : s.status.name(), s != null && s.def.kind() == Kind.SERVICE,
+                group == null ? null : config.parallelGroups().get(group).label(), group != null && parallel(group), others)));
+        if (rejection.isPresent()) {
+            record("ACTION_REJECTED", p == null ? null : p.in.id(), stageCode, null, actor,
+                    "route %s to %s rejected: %s".formatted(patientId, stageCode, rejection.get()));
+            return new ActionResult(false, rejection.get());
+        }
+        p.preferredStage = s.code;
+        p.preferredUntil = now + ROUTE_HOLD_LIMIT_MINUTES;
+        p.preferredBy = actor;
+        push(new Ev(p.preferredUntil, 0, EvType.ROUTE_LAPSE, null, p, null, null, false, null));
+        record("ACTION_EXECUTED", p.in.id(), s.code, null, actor, "Routed %s: %s first, until %s. Reason: %s".formatted(
+                p.in.id(), s.def.label(), clockOf(p.preferredUntil), reason.strip()));
+        settle();
+        return new ActionResult(true, "%s goes to %s next (request lasts until %s)".formatted(p.in.id(), s.def.label(),
+                clockOf(p.preferredUntil)));
+    }
+
     /** Records a suggestion for staff review. Changes nothing. */
     public ActionResult suggest(String actor, String text) {
         Optional<String> rejection = EdActionValidator.suggestion(text);
@@ -316,6 +354,9 @@ public final class EdSimulator {
                 if (p.outcome == Outcome.IN_PROGRESS && p.firstClinician == null) p.walkoutDue = true;
             }
             case ADVISOR_CHECK -> advisorDue = true;
+            case ROUTE_LAPSE -> {
+                // Nothing to do: the settle after this minute lets the lapsed request go.
+            }
         }
     }
 
@@ -415,11 +456,12 @@ public final class EdSimulator {
 
     private boolean parallel(String group) {
         boolean allowed = config.parallelGroups().get(group).parallelAllowed();
-        if (policy.diagnostics() == EdRecords.Diagnostics.PARALLEL && !allowed && notedSerialGroups.add(group)) {
-            record("POLICY_NOTE", null, null, null, "SYSTEM",
-                    "PARALLEL policy requested but group " + group + " does not allow parallel work; it runs serially");
+        boolean overlap = policy.diagnostics() != EdRecords.Diagnostics.SEQUENTIAL;
+        if (overlap && !allowed && notedSerialGroups.add(group)) {
+            record("POLICY_NOTE", null, null, null, "SYSTEM", policy.diagnostics()
+                    + " policy requested but group " + group + " does not allow parallel work; it runs serially");
         }
-        return policy.diagnostics() == EdRecords.Diagnostics.PARALLEL && allowed;
+        return overlap && allowed;
     }
 
     private boolean gatesMet(Pat p, Stg s) {
@@ -482,11 +524,17 @@ public final class EdSimulator {
                 .thenComparingInt(c -> c.stage.ready)
                 .thenComparingInt(c -> c.patient.index)
                 .thenComparingInt(c -> c.stage.order));
+        Map<Pat, Decision> decisions = new HashMap<>();
         for (Candidate c : candidates) {
             Pat p = c.patient;
             Stg s = c.stage;
             if (p.inService != null) {
                 s.delayReason = "patient is busy with " + p.inService.def.label();
+                continue;
+            }
+            Decision decision = inAnyOrderGroup(p, s) ? decisions.computeIfAbsent(p, this::decide) : NO_DECISION;
+            if (decision.stage() != null && decision.stage() != s) {
+                s.delayReason = decision.why();
                 continue;
             }
             Res person = firstFree(r -> r.staff && r.qualifications.contains(s.def.qualification()));
@@ -507,11 +555,230 @@ public final class EdSimulator {
                 station.busyStage = s;
             }
             p.inService = s;
+            if (decision.stage() == s) routed(p, s, decision);
             int minutes = p.in.minutes().get(s.code);
             if (EdConfig.TRIAGE.equals(s.def.milestone()) && p.triageStart == null) p.triageStart = now;
             if (EdConfig.FIRST_CLINICIAN.equals(s.def.milestone()) && p.firstClinician == null) p.firstClinician = now;
             push(new Ev(now + minutes, 0, EvType.STAGE_END, null, p, s, null, false, null));
         }
+    }
+
+    // ------------------------------------------------------------------ order within an any-order group
+
+    /** How long a routing request may hold a patient for one station before it lapses. */
+    public static final int ROUTE_HOLD_LIMIT_MINUTES = 30;
+
+    /** A choice among a patient's ready stages in one any-order group; stage null means no choice made. */
+    private record Decision(Stg stage, String why, String actor, String detail) {
+    }
+
+    private static final Decision NO_DECISION = new Decision(null, null, null, null);
+
+    private Step step(Pat p, Stg s) {
+        return p.pathway().steps().get(s.order);
+    }
+
+    /** True if the stage belongs to a parallel group that currently runs in any order. */
+    private boolean inAnyOrderGroup(Pat p, Stg s) {
+        String group = step(p, s).group();
+        return group != null && parallel(group);
+    }
+
+    /** The patient's ready (WAITING) service stages in the same any-order group as {@code s}. */
+    private List<Stg> readyInGroup(Pat p, String group) {
+        return p.stages.stream().filter(x -> x.status == StageStatus.WAITING && x.def.kind() == Kind.SERVICE
+                && group.equals(step(p, x).group())).toList();
+    }
+
+    private boolean canStartNow(StageDef def) {
+        return firstFree(r -> r.staff && r.qualifications.contains(def.qualification())) != null
+                && (def.stationType() == null || firstFree(r -> !r.staff && def.stationType().equals(r.type)) != null);
+    }
+
+    /**
+     * Which ready stage of an any-order group a free patient takes next. A routing request wins while
+     * it lasts (and may hold the patient for its station); otherwise, under SMART, the patient takes
+     * the free station estimated to finish the whole group earliest. No choice is made when fewer than
+     * two stages are ready, and SMART never holds a patient while a ready station is free.
+     */
+    private Decision decide(Pat p) {
+        Stg any = p.stages.stream().filter(x -> x.status == StageStatus.WAITING && inAnyOrderGroup(p, x)).findFirst().orElse(null);
+        if (any == null) return NO_DECISION;
+        List<Stg> ready = readyInGroup(p, step(p, any).group());
+        if (p.preferredStage != null) {
+            Stg preferred = p.stage(p.preferredStage);
+            if (preferred != null && preferred.status == StageStatus.WAITING && now < p.preferredUntil && ready.contains(preferred)) {
+                return new Decision(preferred, "routed by %s: %s first (until %s)".formatted(p.preferredBy,
+                        preferred.def.label(), clockOf(p.preferredUntil)), p.preferredBy,
+                        "%s first, as routed by %s".formatted(preferred.def.label(), p.preferredBy));
+            }
+            p.preferredStage = null;
+        }
+        if (policy.diagnostics() != EdRecords.Diagnostics.SMART || ready.size() < 2) return NO_DECISION;
+        List<Stg> free = ready.stream().filter(x -> canStartNow(x.def)).toList();
+        if (free.size() < 2) return NO_DECISION;
+        Stg best = null;
+        List<String> estimates = new ArrayList<>();
+        double bestScore = Double.MAX_VALUE;
+        for (Stg option : free) {
+            double finish = estimateGroupFinish(p, option);
+            double displaced = displacement(p, option);
+            double score = (finish - now) + displaced;
+            estimates.add("%s first: done ≈ %s%s".formatted(option.def.label(), clockOf((int) Math.round(finish)),
+                    displaced > 0 ? ", and someone waiting for it is pushed back ≈ " + Math.round(displaced) + " min" : ""));
+            if (score < bestScore - 1e-9) {
+                best = option;
+                bestScore = score;
+            }
+        }
+        String detail = "%s first (%s; all free now)".formatted(best.def.label(), String.join("; ", estimates));
+        return new Decision(best, "smart order: " + best.def.label() + " first, the group is estimated to finish earlier",
+                "SMART_ORDER", detail);
+    }
+
+    /**
+     * The minutes by which taking {@code option} now pushes back someone already waiting for the
+     * same stage: the stage's mean duration if every free server it has would otherwise go to
+     * another waiting patient, else zero.
+     */
+    private double displacement(Pat p, Stg option) {
+        StageDef def = option.def;
+        long freePeople = resources.values().stream().filter(r -> r.staff && r.free() && r.qualifications.contains(def.qualification())).count();
+        long freeServers = def.stationType() == null ? freePeople : Math.min(freePeople,
+                resources.values().stream().filter(r -> !r.staff && r.free() && def.stationType().equals(r.type)).count());
+        long othersWaiting = waitingStages().stream()
+                .filter(c -> c.patient != p && c.patient.inService == null && c.stage.code.equals(option.code)).count();
+        return othersWaiting >= freeServers ? mean(def) : 0;
+    }
+
+    /** Logs a choice when the chosen stage starts. */
+    private void routed(Pat p, Stg s, Decision decision) {
+        if (p.preferredStage != null && p.preferredStage.equals(s.code)) p.preferredStage = null;
+        record("ROUTED", p.in.id(), s.code, null, decision.actor(), decision.detail());
+    }
+
+    private static double mean(StageDef def) {
+        return (def.minutes().min() + def.minutes().max()) / 2.0;
+    }
+
+    /**
+     * Estimated minute at which the whole group is done if the patient starts {@code first} now and
+     * then takes the remaining stages in whatever order frees earliest. Uses the configured mean
+     * durations (never the patient's own drawn durations) and the queues as they are now; staff
+     * shared with other stages are not modelled, so it is an estimate, not a promise.
+     */
+    private double estimateGroupFinish(Pat p, Stg first) {
+        String group = step(p, first).group();
+        Map<Integer, List<Stg>> branches = new java.util.TreeMap<>();
+        for (Stg x : p.stages) {
+            Step st = step(p, x);
+            if (group.equals(st.group()) && x.status != StageStatus.DONE) {
+                branches.computeIfAbsent(st.branch() == null ? 0 : st.branch(), k -> new ArrayList<>()).add(x);
+            }
+        }
+        Map<Integer, Double> branchTime = new java.util.TreeMap<>();
+        Map<Integer, java.util.ArrayDeque<Stg>> left = new java.util.TreeMap<>();
+        for (var e : branches.entrySet()) {
+            java.util.ArrayDeque<Stg> q = new java.util.ArrayDeque<>(e.getValue().stream()
+                    .sorted(Comparator.comparingInt(x -> x.order)).toList());
+            double t = now;
+            while (!q.isEmpty() && q.peek().def.kind() == Kind.DELAY) {
+                Stg d = q.poll();
+                t = d.status == StageStatus.IN_SERVICE ? Math.max(now, d.started + mean(d.def)) : t + mean(d.def);
+            }
+            branchTime.put(e.getKey(), t);
+            left.put(e.getKey(), q);
+        }
+        double patientFree = now;
+        int firstBranch = step(p, first).branch() == null ? 0 : step(p, first).branch();
+        boolean forced = true;
+        for (int guard = 0; guard < 50; guard++) {
+            Integer pick = null;
+            double pickStart = Double.MAX_VALUE;
+            for (var e : left.entrySet()) {
+                if (e.getValue().isEmpty() || (forced && e.getKey() != firstBranch)) continue;
+                Stg next = e.getValue().peek();
+                double readyAt = Math.max(patientFree, branchTime.get(e.getKey()));
+                double start = forced ? now : estimateStart(p, next, readyAt);
+                if (start < pickStart) {
+                    pickStart = start;
+                    pick = e.getKey();
+                }
+            }
+            if (pick == null) break;
+            forced = false;
+            java.util.ArrayDeque<Stg> q = left.get(pick);
+            Stg service = q.poll();
+            patientFree = pickStart + mean(service.def);
+            double t = patientFree;
+            while (!q.isEmpty() && q.peek().def.kind() == Kind.DELAY) t += mean(q.poll().def);
+            branchTime.put(pick, t);
+        }
+        return branchTime.values().stream().mapToDouble(Double::doubleValue).max().orElse(now);
+    }
+
+    /**
+     * When the patient, free from {@code readyAt}, would start stage {@code s}: the stage's servers
+     * (eligible people, and stations if it needs one) free up at their estimated times, and each
+     * free server takes the first patient in the queue who is free at that moment, so a patient
+     * still busy elsewhere loses the turn to the next in line.
+     */
+    private double estimateStart(Pat p, Stg s, double readyAt) {
+        StageDef def = s.def;
+        List<Double> people = freeTimes(r -> r.staff && r.available && !r.goingOff && r.qualifications.contains(def.qualification()));
+        List<Double> stations = def.stationType() == null ? null
+                : freeTimes(r -> !r.staff && r.available && def.stationType().equals(r.type));
+        int servers = stations == null ? people.size() : Math.min(people.size(), stations.size());
+        if (servers == 0) return now + 10_000;
+        PriorityQueue<Double> slots = new PriorityQueue<>();
+        for (int i = 0; i < servers; i++) slots.add(stations == null ? people.get(i) : Math.max(people.get(i), stations.get(i)));
+        int myReady = s.status == StageStatus.WAITING ? s.ready : (int) Math.ceil(readyAt);
+        List<Pat> queue = new ArrayList<>();
+        boolean placed = false;
+        for (Candidate c : waitingStages().stream().filter(c -> c.stage.code.equals(s.code) && c.patient != p)
+                .sorted(Comparator.comparingInt((Candidate c) -> c.patient.in.level()).thenComparingInt(c -> c.stage.ready)
+                        .thenComparingInt(c -> c.patient.index)).toList()) {
+            if (!placed && before(p, myReady, c)) {
+                queue.add(p);
+                placed = true;
+            }
+            queue.add(c.patient);
+        }
+        if (!placed) queue.add(p);
+        double service = mean(def);
+        for (int guard = 0; guard < 500 && !slots.isEmpty(); guard++) {
+            double t = slots.poll();
+            Pat taker = null;
+            for (Pat q : queue) {
+                if (q != p || t >= readyAt) {
+                    taker = q;
+                    break;
+                }
+            }
+            if (taker == null) return readyAt; // only this patient is left; the server waits for them
+            if (taker == p) return Math.max(t, readyAt);
+            queue.remove(taker);
+            slots.add(t + service);
+        }
+        return now + 10_000;
+    }
+
+    private boolean before(Pat p, int myReady, Candidate other) {
+        if (p.in.level() != other.patient.in.level()) return p.in.level() < other.patient.in.level();
+        if (myReady != other.stage.ready) return myReady < other.stage.ready;
+        return p.index < other.patient.index;
+    }
+
+    /** Estimated minutes at which each matching resource is free, earliest first. */
+    private List<Double> freeTimes(java.util.function.Predicate<Res> eligible) {
+        return resources.values().stream().filter(eligible)
+                .map(r -> r.busyStage == null ? (double) now : Math.max(now + 1.0, r.busyStage.started + mean(r.busyStage.def)))
+                .sorted().toList();
+    }
+
+    private String clockOf(int minute) {
+        int ofDay = config.clock().startTime().toSecondOfDay() / 60 + minute;
+        return ofDay == 24 * 60 ? "24:00" : config.clock().startTime().plusMinutes(minute).toString();
     }
 
     private Res firstFree(java.util.function.Predicate<Res> eligible) {

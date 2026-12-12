@@ -110,6 +110,19 @@ public class McpClinicTools {
         return edTools.openEdStation(stationId, reason);
     }
 
+    @McpTool(name = "route_ed_patient", description = """
+            Choose which READY station of an any-order group (the lab and imaging branches of the \
+            diagnostics group) a patient takes first, e.g. X-ray before the lab sample when the X-ray \
+            room is about to free up. Only the order changes: the station must already be on the \
+            patient's route with its gates met, another station of the group must be ready too, and the \
+            request lapses after 30 simulated minutes. It never adds, skips or reorders a required gate.""")
+    public ToolResult routeEdPatient(
+            @McpToolParam(description = "Synthetic patient id, e.g. ED-0026") String patientId,
+            @McpToolParam(description = "Stage code from the patient's journey, e.g. IMAGING or LAB_DRAW") String stage,
+            @McpToolParam(description = "Why, citing the queues you saw (at least 10 characters)") String reason) {
+        return edTools.routeEdPatient(patientId, stage, reason);
+    }
+
     @McpTool(name = "suggest_ed_action", description = """
             Record an operational suggestion for ED staff when no tool can do it (for example calling in \
             more staff). It changes nothing. Never suggest clinical decisions: urgency, tests, treatment \

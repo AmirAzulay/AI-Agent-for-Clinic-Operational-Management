@@ -73,6 +73,7 @@ executed and rejected actions with their reason and actor.
 |---|---|---|
 | Open a standby station | manager (`POST /api/ed/actions/open-station`), agent (`open_ed_station`), advisor in AUTO | run going · station exists · is standby · not already open · some stage uses its type · **an eligible, available staff member is free to work it** ("adds no capacity" otherwise) · queue at or above the synthetic trigger |
 | Mark staff/station available/unavailable | manager only | run going · resource exists · state actually changes |
+| Route a patient: which **ready** station of an any-order group comes first (lasts 30 simulated minutes) | manager (`POST /api/ed/actions/route`), agent (`route_ed_patient`) | reason given · run going · patient exists and is still in the ED · the station is already on the patient's route (adding one would be a clinical decision) · it is a station, not a waiting period · it belongs to a group the workflow marks as any-order and the policy runs it in any order · it is ready (gates met) · another station of the group is ready too |
 | Suggest something for staff | agent (`suggest_ed_action`) | run going · text length |
 | Write a finding (a conclusion about one run or comparison; changes no simulation) | agent (`write_ed_finding`) | exactly one target · the run or comparison exists · 20–4000 characters |
 
@@ -85,6 +86,26 @@ Every read is logged as `ED_READ_HISTORY` in `ai_actions`. Findings are stored i
 A rejected action changes nothing. It is logged as `ACTION_REJECTED` plus `REVIEW_REQUESTED`, so it
 becomes an auditable request for staff review. Every agent call is also written to `ai_actions` with its
 explanation and outcome, as in Part A §4.3.4.
+
+#### Order within an any-order group: the three diagnostics policies
+
+The lab branch (sample → result) and the imaging branch (transfer → X-ray → report) must both finish
+before reassessment, in any order. The steps inside each branch stay in order, and the reassessment
+gate always waits for both.
+
+| Policy | What a free patient does |
+|---|---|
+| Sequential | finishes the lab branch, then starts imaging |
+| Parallel | waits in every ready branch at once and takes whichever station frees first; if several are free, the first in the route (lab) |
+| Smart order | like Parallel, but if several stations are free it takes the one with the lowest score: the patient's own estimated group finish, plus the minutes it would push back someone already waiting for that station. Estimates use the configured mean durations, never the patient's own durations. It never leaves a free station unused to wait for a busy one |
+
+Smart order never holds a patient for a busy station. A hand-worked case showed why: holding C (level 2)
+for an X-ray that frees in 3 minutes saved C 7 minutes but cost E (level 3) 20, because the free nurse
+sat idle. Only a routing request, from a manager or the agent, can hold a patient for one station, and
+it lapses after 30 simulated minutes.
+
+Each Smart order choice is logged as a `ROUTED` event (actor `SMART_ORDER`), with both estimates, in
+the patient's journey.
 
 The built-in advisor is deterministic (no LLM). Each congestion episode at X-ray produces either one
 suggestion, or one record that opening is blocked and why.
@@ -206,6 +227,22 @@ in the current tool set can relieve.
 
 The full lists of subgroups that got worse are part of every stored comparison and are shown in the UI.
 They include walkout and synthetic-target increases, not only medians.
+
+### Comparison C: Parallel vs. Smart order (advisor off in both)
+
+The settings were seeds 1–10 at traffic 1.0, 1.4 and 1.8, so 30 paired days. The result was identical, patient for patient:
+0 improved, 0 worsened, 0 changed walkouts.
+
+Smart order did decide. It made 446 choices among several free stations, and 445 of them were "lab
+sample first". That is the same as Parallel's default, because in this synthetic workflow the lab result
+(40–70 min) is the longest background wait. In this configuration the whole gain comes from running the
+branches in parallel: per patient, a median of −12.5 to −13 min against Sequential, at every traffic
+level.
+
+Smart order would matter in a workflow whose branches are more balanced, or where the imaging branch
+has the longer background wait. Examples are a CT with a long report, or a third branch such as a
+consult. The rule and the routing tool are ready for that. Adding such a branch is a configuration
+change, which also changes the configuration hash.
 
 ### Limitations
 

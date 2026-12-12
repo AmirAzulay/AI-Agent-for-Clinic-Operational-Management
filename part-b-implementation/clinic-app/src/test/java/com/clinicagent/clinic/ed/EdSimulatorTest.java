@@ -8,6 +8,7 @@ import com.clinicagent.clinic.ed.EdRecords.PatientRecord;
 import com.clinicagent.clinic.ed.EdRecords.Policy;
 import com.clinicagent.clinic.ed.EdRecords.RunRecords;
 import com.clinicagent.clinic.ed.EdRecords.StageRecord;
+import com.clinicagent.clinic.ed.EdRecords.StageStatus;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -27,6 +28,7 @@ class EdSimulatorTest {
 
     static final Policy SEQUENTIAL = new Policy(Diagnostics.SEQUENTIAL, AdvisorMode.OFF);
     static final Policy PARALLEL = new Policy(Diagnostics.PARALLEL, AdvisorMode.OFF);
+    static final Policy SMART = new Policy(Diagnostics.SMART, AdvisorMode.OFF);
 
     static EdConfig fixture() {
         return EdConfig.load(resource("ed/ed-fixture.yml"));
@@ -159,6 +161,152 @@ class EdSimulatorTest {
      *   X-ray runs 14–24, reassessment 44–49, discharge 49–52. LOS 52.
      * </pre>
      */
+    /**
+     * The fixture with a second clerk, triage nurse, physician and exam bay (so two patients reach
+     * diagnostics together), lab sample 5, lab result 3, X-ray 30, and two extra routes: lab only and
+     * X-ray only. The configured durations equal the patients' durations, so the estimates are exact.
+     */
+    static EdConfig smartFixture() {
+        String yml = new String(resource("ed/ed-fixture.yml"), StandardCharsets.UTF_8);
+        String[][] swaps = {
+                {"  - { id: RAD, name: Radiographer, qualifications: [RADIOGRAPHY] }",
+                        "  - { id: RAD, name: Radiographer, qualifications: [RADIOGRAPHY] }\n"
+                                + "  - { id: CLK2, name: Clerk two, qualifications: [REGISTRATION] }\n"
+                                + "  - { id: RN2, name: Triage nurse, qualifications: [TRIAGE] }\n"
+                                + "  - { id: MD2, name: Physician two, qualifications: [PHYSICIAN] }"},
+                {"  - { id: XR,  name: X-ray room, type: XRAY_ROOM }",
+                        "  - { id: XR,  name: X-ray room, type: XRAY_ROOM }\n  - { id: BAY2, name: Exam bay two, type: EXAM_BAY }"},
+                {"kind: SERVICE, qualification: NURSING, minutes: { min: 1, max: 1 } }\n  LAB_RESULT",
+                        "kind: SERVICE, qualification: NURSING, minutes: { min: 5, max: 5 } }\n  LAB_RESULT"},
+                {"kind: DELAY, minutes: { min: 1, max: 1 } }", "kind: DELAY, minutes: { min: 3, max: 3 } }"},
+                {"stationType: XRAY_ROOM, minutes: { min: 1, max: 1 } }", "stationType: XRAY_ROOM, minutes: { min: 30, max: 30 } }"},
+                {"parallelGroups:", """
+                          LAB_ONLY:
+                            label: Lab only
+                            steps:
+                              - { stage: REGISTRATION,     revealAt: ARRIVAL }
+                              - { stage: TRIAGE,           revealAt: ARRIVAL, after: [REGISTRATION] }
+                              - { stage: FIRST_ASSESSMENT, revealAt: ARRIVAL, after: [TRIAGE] }
+                              - { stage: LAB_DRAW,         revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT] }
+                              - { stage: LAB_RESULT,       revealAt: FIRST_ASSESSMENT, after: [LAB_DRAW] }
+                              - { stage: REASSESSMENT,     revealAt: FIRST_ASSESSMENT, after: [LAB_RESULT] }
+                              - { stage: DISCHARGE,        revealAt: REASSESSMENT, after: [REASSESSMENT], when: DISCHARGE }
+                        parallelGroups:"""},
+        };
+        for (String[] swap : swaps) {
+            assertThat(yml).as("fixture text to replace").contains(swap[0]);
+            yml = yml.replace(swap[0], swap[1]);
+        }
+        return EdConfig.load(yml.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static final Map<String, Integer> SMART_MINUTES = Map.of("LAB_DRAW", 5, "LAB_RESULT", 3, "IMAGING", 30);
+
+    /**
+     * C (level 2) needs lab and X-ray; E (level 3) needs only the lab sample. Both finish their first
+     * assessment at 3, when the nurse and the X-ray room are both free.
+     * <pre>
+     * PARALLEL (fixed order, lab first): C lab 3–8, X-ray 8–38, reassessment 38–39, discharge 39–40:
+     *   LOS 40. E waits for the nurse: lab 8–13, result 13–16, reassessment 16–17, discharge 17–18:
+     *   LOS 18. Together 58.
+     * SMART at 3, for C: lab first → C done ≈ 38, but E, waiting for the same nurse, is pushed back
+     *   5 min: score 35 + 5 = 40. X-ray first → X-ray 3–33, lab 33–38, result 38–41: done ≈ 41,
+     *   nobody waiting for the X-ray: score 38. X-ray first.
+     *   C: X-ray 3–33, lab 33–38, result 38–41, reassessment 41–42, discharge 42–43: LOS 43.
+     *   E: lab 3–8, result 8–11, reassessment 11–12, discharge 12–13: LOS 13. Together 56.
+     * </pre>
+     */
+    @Test
+    void smartOrderPicksTheFreeStationThatFinishesEarliestCountingWhoElseIsWaiting() {
+        EdConfig config = smartFixture();
+        PatientInput c = patient("C", 0, 2, EdInputs.WITH_DIAGNOSTICS, null, SMART_MINUTES);
+        PatientInput e = patient("E", 0, 3, "LAB_ONLY", null, SMART_MINUTES);
+
+        RunRecords parallel = new EdSimulator(config, inputs(config, c, e), PARALLEL).runToEnd().records();
+        assertThat(stage(parallel, "C", "LAB_DRAW").startedMinute()).isEqualTo(3);
+        assertThat(stage(parallel, "C", "IMAGING").startedMinute()).isEqualTo(8);
+        assertThat(stage(parallel, "E", "LAB_DRAW").startedMinute()).isEqualTo(8);
+        assertThat(patient(parallel, "C").lengthOfStay()).isEqualTo(40);
+        assertThat(patient(parallel, "E").lengthOfStay()).isEqualTo(18);
+
+        RunRecords smart = new EdSimulator(config, inputs(config, c, e), SMART).runToEnd().records();
+        assertThat(stage(smart, "C", "IMAGING").startedMinute()).isEqualTo(3);
+        assertThat(stage(smart, "C", "LAB_DRAW").startedMinute()).isEqualTo(33);
+        assertThat(stage(smart, "E", "LAB_DRAW").startedMinute()).isEqualTo(3);
+        assertThat(patient(smart, "C").lengthOfStay()).isEqualTo(43);
+        assertThat(patient(smart, "E").lengthOfStay()).isEqualTo(13);
+        assertThat(smart.events()).filteredOn(ev -> ev.type().equals("ROUTED")).singleElement().satisfies(ev -> {
+            assertThat(ev.patientId()).isEqualTo("C");
+            assertThat(ev.actor()).isEqualTo("SMART_ORDER");
+            assertThat(ev.detail()).startsWith("X-ray first (Lab sample first: done ≈ 08:38, and someone waiting for it is pushed back ≈ 5 min");
+        });
+        // Every required stage still happens, and reassessment still waits for both branches.
+        assertThat(smart.stages()).filteredOn(st -> st.patientId().equals("C")).allMatch(st -> st.status() == StageStatus.DONE);
+        assertThat(stage(smart, "C", "REASSESSMENT").startedMinute()).isEqualTo(41);
+    }
+
+    @Test
+    void smartOrderMatchesTheHandCalculatedSinglePatientDay() {
+        EdConfig config = fixture();
+        PatientInput c = patient("C", 0, 2, EdInputs.WITH_DIAGNOSTICS, null, Map.of("REGISTRATION", 2, "TRIAGE", 2,
+                "FIRST_ASSESSMENT", 5, "LAB_DRAW", 5, "LAB_RESULT", 30, "IMAGING", 10, "REASSESSMENT", 5, "DISCHARGE", 3));
+        // Alone, with everything free, SMART takes the lab sample first (its result runs during the
+        // X-ray), exactly as PARALLEL does: LOS 52.
+        RunRecords smart = new EdSimulator(config, inputs(config, c), SMART).runToEnd().records();
+        assertThat(stage(smart, "C", "LAB_DRAW").startedMinute()).isEqualTo(9);
+        assertThat(patient(smart, "C").lengthOfStay()).isEqualTo(52);
+    }
+
+    /** C waits for both the lab and the X-ray (nurse and radiographer away) when it is routed. */
+    private static EdSimulator blockedAtThree(EdConfig config, Policy policy) {
+        EdSimulator sim = new EdSimulator(config, inputs(config,
+                patient("C", 0, 2, EdInputs.WITH_DIAGNOSTICS, null, SMART_MINUTES)), policy);
+        assertThat(sim.setAvailability("RN", false, "MANAGER", "nurse called away for the test").executed()).isTrue();
+        assertThat(sim.setAvailability("RAD", false, "MANAGER", "radiographer away for the test").executed()).isTrue();
+        sim.advanceTo(3);
+        return sim;
+    }
+
+    @Test
+    void routingOnlyReordersReadyStationsOfAnAnyOrderGroupAndLapses() {
+        EdConfig config = smartFixture();
+        EdSimulator sim = blockedAtThree(config, PARALLEL);
+        assertThat(sim.routePatient("C", "REASSESSMENT", "MANAGER", "reassess before the tests").message())
+                .contains("not in an any-order group");
+        assertThat(sim.routePatient("C", "CT_SCAN", "MANAGER", "add a CT scan for this patient").message())
+                .contains("not on C's route").contains("clinical decision");
+        assertThat(sim.routePatient("NOBODY", "IMAGING", "MANAGER", "route an unknown patient").message()).contains("unknown patient");
+        assertThat(sim.routePatient("C", "IMAGING", "MANAGER", "short").executed()).isFalse();
+
+        EdSimulator.ActionResult routed = sim.routePatient("C", "IMAGING", "MANAGER", "the X-ray room is about to reopen");
+        assertThat(routed.executed()).isTrue();
+        assertThat(routed.message()).isEqualTo("C goes to X-ray next (request lasts until 08:33)");
+
+        // The nurse comes back at 4, but C keeps waiting for the X-ray as asked; it reopens at 6.
+        sim.advanceTo(4);
+        sim.setAvailability("RN", true, "MANAGER", "nurse back on the floor");
+        sim.advanceTo(6);
+        sim.setAvailability("RAD", true, "MANAGER", "radiographer back on the floor");
+        RunRecords r = sim.runToEnd().records();
+        assertThat(stage(r, "C", "IMAGING").startedMinute()).isEqualTo(6);
+        assertThat(stage(r, "C", "LAB_DRAW").startedMinute()).isEqualTo(36);
+        assertThat(r.events()).anyMatch(ev -> ev.type().equals("ROUTED") && ev.actor().equals("MANAGER"));
+
+        // If the X-ray never reopens, the request lapses after 30 minutes and C takes the lab sample.
+        EdSimulator lapse = blockedAtThree(config, PARALLEL);
+        lapse.routePatient("C", "IMAGING", "MANAGER", "the X-ray room is about to reopen");
+        lapse.advanceTo(4);
+        lapse.setAvailability("RN", true, "MANAGER", "nurse back on the floor");
+        RunRecords lapsed = lapse.runToEnd().records();
+        assertThat(stage(lapsed, "C", "LAB_DRAW").startedMinute()).isEqualTo(33);
+        assertThat(stage(lapsed, "C", "IMAGING").status()).isEqualTo(StageStatus.WAITING);
+
+        // Under the sequential policy the group's order is fixed, so there is nothing to reorder.
+        EdSimulator sequential = blockedAtThree(config, SEQUENTIAL);
+        assertThat(sequential.routePatient("C", "IMAGING", "MANAGER", "the X-ray room is about to reopen").message())
+                .contains("fixed order");
+    }
+
     @Test
     void parallelDiagnosticsOverlapOnlyWhereTheGroupAllowsIt() {
         EdConfig config = fixture();

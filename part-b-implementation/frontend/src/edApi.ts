@@ -1,7 +1,7 @@
 // Typed client for the ED workflow API (/api/ed). All data is synthetic simulation output.
 import { request } from './api'
 
-export type Diagnostics = 'SEQUENTIAL' | 'PARALLEL'
+export type Diagnostics = 'SEQUENTIAL' | 'PARALLEL' | 'SMART'
 export type AdvisorMode = 'OFF' | 'SUGGEST' | 'AUTO'
 export interface Policy { diagnostics: Diagnostics; advisor: AdvisorMode }
 export interface Time { minute: number; clock: string }
@@ -131,6 +131,7 @@ export const edApi = {
 export const POLICY_LABEL: Record<Diagnostics, string> = {
   SEQUENTIAL: 'Sequential diagnostics (lab, then imaging)',
   PARALLEL: 'Parallel diagnostics (where the workflow allows)',
+  SMART: 'Smart order (parallel, best free station first)',
 }
 export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
   OFF: 'Advisor off',
@@ -139,7 +140,8 @@ export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
 }
 
 export function policyLabel(p: Policy | null) {
-  return p ? `${p.diagnostics === 'PARALLEL' ? 'Parallel' : 'Sequential'} diagnostics · ${ADVISOR_LABEL[p.advisor]}` : ''
+  const d = p?.diagnostics === 'SMART' ? 'Smart order' : p?.diagnostics === 'PARALLEL' ? 'Parallel diagnostics' : 'Sequential diagnostics'
+  return p ? `${d} · ${ADVISOR_LABEL[p.advisor]}` : ''
 }
 
 export function minutes(value: number | null | undefined) {

@@ -15,6 +15,8 @@ public enum AgentTool {
     ED_READ_STATE,
     /** ED workflow: open a standby station, after the backend's checks. */
     ED_OPEN_STATION,
+    /** ED workflow: pick which ready station of an any-order group a patient takes first, after the backend's checks. */
+    ED_ROUTE_PATIENT,
     /** ED workflow: record a suggestion for staff review; changes nothing. */
     ED_SUGGEST,
     /** ED workflow: read stored runs, metrics, journeys or comparisons; changes nothing. */
