@@ -1,0 +1,123 @@
+// Typed client for the ED workflow API (/api/ed). All data is synthetic simulation output.
+import { request } from './api'
+
+export type Diagnostics = 'SEQUENTIAL' | 'PARALLEL'
+export type AdvisorMode = 'OFF' | 'SUGGEST' | 'AUTO'
+export interface Policy { diagnostics: Diagnostics; advisor: AdvisorMode }
+export interface Time { minute: number; clock: string }
+
+export interface EdStatus {
+  runId: number | null; live: boolean; running: boolean; status: string | null; seed: number | null
+  traffic: number | null; policy: Policy | null; speed: number | null; now: Time | null; simDate: string | null
+  horizonMinute: number; configVersion: string; configHash: string; notice: string
+}
+
+export interface EdEvent { minute: number; type: string; patientId: string | null; stage: string | null
+  resourceId: string | null; actor: string | null; detail: string | null }
+
+export interface Counts { arrived: number; completed: number; discharged: number; admitted: number; walkedOut: number; inProgress: number }
+
+export interface StageFlow { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; waiting: number
+  inProgress: number; oldestWaitMinutes: number | null; averageWaitMinutes: number | null; mainReason: string | null }
+export interface ResourceFlow { id: string; name: string; kind: 'STAFF' | 'STATION'; qualifications: string[]; type: string | null
+  standby: boolean; state: 'FREE' | 'BUSY' | 'BUSY_THEN_OFF' | 'OFF_SHIFT' | 'CLOSED'; busyWith: string | null; utilisationPercent: number }
+export interface Flow { now: Time; horizonMinute: number; finished: boolean; counts: Counts; stages: StageFlow[]
+  resources: ResourceFlow[]; bottleneck: { stage: string; label: string; explanation: string } | null
+  openExceptions: string[]; decisions: EdEvent[] }
+
+export interface Stat { n: number; median: number | null; p90: number | null; mean: number | null }
+export interface TargetCheck { name: string; syntheticMinutes: number; violations: number; denominator: number; basis: string }
+export interface StageStat { stage: string; label: string; area: string; waitMinutes: Stat; serviceMinutes: Stat; stillWaiting: number }
+export interface RunMetrics { counts: Counts; walkoutRate: string; arrivalToTriage: Stat; arrivalToFirstClinician: Stat
+  lengthOfStay: Stat; stages: StageStat[]; targets: TargetCheck[]; completedPerHour: number; observedMinutes: number }
+export interface MetricsView { at: Time; live: boolean; notice: string; all: RunMetrics; slices: Record<string, RunMetrics> }
+
+export interface PatientRow { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time
+  currentStage: string | null; minutesInEd: number | null; lengthOfStayMinutes: number | null }
+
+export interface JourneyStage { stage: string; label: string; area: string; kind: 'SERVICE' | 'DELAY'; status: string
+  prerequisites: string[]; readyAt: Time | null; startedAt: Time | null; endedAt: Time | null
+  waitMinutes: number | null; serviceMinutes: number | null; staffId: string | null; stationId: string | null; delayReason: string | null }
+export interface AreaTime { area: string; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number; stages: number }
+export interface Journey {
+  patientId: string; priorityLevel: number; pathway: string | null; pathwayLabel: string; outcome: string
+  arrivedAt: Time; triageStartedAt: Time | null; firstClinicianAt: Time | null; departedAt: Time | null
+  arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null
+  lengthOfStayMinutes: number | null; minutesInEdSoFar: number; currentStage: string | null
+  stages: JourneyStage[]; byArea: AreaTime[]; totalWaitMinutes: number; totalServiceMinutes: number
+  totalResultOrBedMinutes: number; next: { known: boolean; stages: string[]; note: string }; events: EdEvent[]; note: string
+}
+
+export interface RunSummary { id: number; mode: 'LIVE' | 'BATCH'; comparisonId: number | null; seed: number; traffic: number
+  policy: Policy; status: string; startedAt: string; stoppedAt: string | null; patients: number }
+
+export interface SliceResult { slice: string; metric: string; baseline: Stat; candidate: Stat; medianDelta: number | null; verdict: string }
+export interface PairedResult { slice: string; metric: string; pairedPatients: number; medianDifference: number | null
+  improved: number; worsened: number; unchanged: number }
+export interface ArmSummary { runs: number; counts: Counts; walkoutRate: string; completedPerRun: number; targets: TargetCheck[]; actionsExecuted: number }
+export interface ComparisonScenario { traffic: number; label: string; arrivalsPerRunMin: number; arrivalsPerRunMax: number
+  inputsIdentical: boolean; baseline: ArmSummary; candidate: ArmSummary; slices: SliceResult[]; paired: PairedResult[] }
+export interface ComparisonReport { configVersion: string; configHash: string; seeds: number[]; trafficLevels: number[]
+  baseline: Policy; candidate: Policy; scenarios: ComparisonScenario[]; worseSubgroups: string[]; limitations: string[] }
+export interface StoredComparison { id: number; createdAt: string; createdBy: string; runsStored: boolean; runIds: number[]; report: ComparisonReport }
+export interface ListedComparison { id: number; createdAt: string; createdBy: string; request: Record<string, unknown> }
+
+export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
+
+export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number }
+export interface CompareRequest { seedCount: number; firstSeed: number; trafficLevels: number[]
+  baselineDiagnostics: Diagnostics; baselineAdvisor: AdvisorMode; candidateDiagnostics: Diagnostics; candidateAdvisor: AdvisorMode }
+
+const json = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+
+export const edApi = {
+  status: (t: string) => request<EdStatus>('/api/ed/status', {}, t),
+  start: (t: string, body: StartEdRun) => request<EdStatus>('/api/ed/runs', json(body), t),
+  stop: (t: string) => request<EdStatus>('/api/ed/runs/stop', { method: 'POST' }, t),
+  step: (t: string, minutes: number) => request<EdStatus>(`/api/ed/runs/step?minutes=${minutes}`, { method: 'POST' }, t),
+  speed: (t: string, speed: number) => request<EdStatus>('/api/ed/runs/speed', { method: 'PUT', body: JSON.stringify({ speed }) }, t),
+  runs: (t: string) => request<RunSummary[]>('/api/ed/runs?limit=60', {}, t),
+  flow: (t: string, runId: number) => request<Flow>(`/api/ed/runs/${runId}/flow`, {}, t),
+  metrics: (t: string, runId: number) => request<MetricsView>(`/api/ed/runs/${runId}/metrics`, {}, t),
+  patients: (t: string, runId: number, q = '') => request<PatientRow[]>(`/api/ed/runs/${runId}/patients?q=${encodeURIComponent(q)}`, {}, t),
+  journey: (t: string, runId: number, patientId: string) =>
+    request<Journey>(`/api/ed/runs/${runId}/patients/${encodeURIComponent(patientId)}`, {}, t),
+  openStation: (t: string, stationId: string, reason: string) =>
+    request<ActionOutcome>('/api/ed/actions/open-station', json({ stationId, reason }), t),
+  availability: (t: string, resourceId: string, available: boolean, reason: string) =>
+    request<ActionOutcome>('/api/ed/actions/availability', json({ resourceId, available, reason }), t),
+  compare: (t: string, body: CompareRequest) => request<StoredComparison>('/api/ed/comparisons', json(body), t),
+  comparisons: (t: string) => request<ListedComparison[]>('/api/ed/comparisons', {}, t),
+  comparison: (t: string, id: number) => request<StoredComparison>(`/api/ed/comparisons/${id}`, {}, t),
+}
+
+export const POLICY_LABEL: Record<Diagnostics, string> = {
+  SEQUENTIAL: 'Sequential diagnostics (lab, then imaging)',
+  PARALLEL: 'Parallel diagnostics (where the workflow allows)',
+}
+export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
+  OFF: 'Advisor off',
+  SUGGEST: 'Advisor suggests',
+  AUTO: 'Advisor acts (after checks)',
+}
+
+export function policyLabel(p: Policy | null) {
+  return p ? `${p.diagnostics === 'PARALLEL' ? 'Parallel' : 'Sequential'} diagnostics · ${ADVISOR_LABEL[p.advisor]}` : ''
+}
+
+export function minutes(value: number | null | undefined) {
+  return value == null ? '—' : `${Math.round(value)} min`
+}
+
+/** "median 42 · p90 120 (n 37)", hiding values the sample is too small for. */
+export function stat(s: Stat | null | undefined) {
+  if (!s || s.n === 0) return 'n 0'
+  const parts = []
+  parts.push(s.median == null ? 'median —' : `median ${round(s.median)}`)
+  parts.push(s.p90 == null ? 'p90 —' : `p90 ${round(s.p90)}`)
+  return `${parts.join(' · ')} (n ${s.n})`
+}
+
+function round(v: number) {
+  return Number.isInteger(v) ? String(v) : v.toFixed(1)
+}

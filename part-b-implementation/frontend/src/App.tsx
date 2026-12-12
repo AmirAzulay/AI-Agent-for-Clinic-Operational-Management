@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ROLE_LABELS, type Session } from './api'
 import DepartmentView from './DepartmentView'
+import EdView, { type EdSection } from './EdView'
 import Login from './Login'
 import MedicationsView from './MedicationsView'
 import OverviewView from './OverviewView'
@@ -31,12 +32,20 @@ function saveSession(session: Session | null) {
   }
 }
 
-/** Tabs live in the URL hash (#overview, #department-2, #simulation, #staff) so a reload keeps the tab. */
-type Tab = { kind: 'overview' } | { kind: 'department'; id: number } | { kind: 'medications' } | { kind: 'simulation' } | { kind: 'staff' }
+/**
+ * Tabs live in the URL hash (#overview, #department-2, #simulation, #staff, #ed, #ed-journey/<run>/<patient>,
+ * #ed-compare) so a reload keeps the tab and a patient journey can be linked.
+ */
+type Tab = { kind: 'overview' } | { kind: 'department'; id: number } | { kind: 'medications' } | { kind: 'simulation' }
+  | { kind: 'staff' } | { kind: 'ed'; section: EdSection; runId?: number; patientId?: string }
 
 function parseTab(hash: string): Tab {
   const department = /^#department-(\d+)$/.exec(hash)
   if (department) return { kind: 'department', id: Number(department[1]) }
+  const journey = /^#ed-journey(?:\/(\d+)\/([A-Za-z0-9-]+))?$/.exec(hash)
+  if (journey) return { kind: 'ed', section: 'journey', runId: journey[1] ? Number(journey[1]) : undefined, patientId: journey[2] }
+  if (hash === '#ed') return { kind: 'ed', section: 'flow' }
+  if (hash === '#ed-compare') return { kind: 'ed', section: 'compare' }
   if (hash === '#simulation') return { kind: 'simulation' }
   if (hash === '#medications') return { kind: 'medications' }
   if (hash === '#staff') return { kind: 'staff' }
@@ -44,6 +53,10 @@ function parseTab(hash: string): Tab {
 }
 
 function tabHash(tab: Tab): string {
+  if (tab.kind === 'ed') {
+    if (tab.section === 'journey') return tab.runId && tab.patientId ? `#ed-journey/${tab.runId}/${tab.patientId}` : '#ed-journey'
+    return tab.section === 'compare' ? '#ed-compare' : '#ed'
+  }
   return tab.kind === 'department' ? `#department-${tab.id}` : `#${tab.kind}`
 }
 
@@ -101,10 +114,13 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
           )}
         </TabButton>
         <TabButton active={is({ kind: 'simulation' })} onClick={() => setTab({ kind: 'simulation' })}>Simulation</TabButton>
+        <TabButton active={tab.kind === 'ed'} onClick={() => setTab({ kind: 'ed', section: 'flow' })}>
+          ED workflow <span className="tab-count">synthetic</span>
+        </TabButton>
         {isManager && <TabButton active={is({ kind: 'staff' })} onClick={() => setTab({ kind: 'staff' })}>Staff</TabButton>}
       </nav>
       <main className="content">
-        {tab.kind !== 'staff' && tab.kind !== 'simulation' && (
+        {tab.kind !== 'staff' && tab.kind !== 'simulation' && tab.kind !== 'ed' && (
           <div className="toolbar">
             <span className="muted small">
               {data.error ? <span className="error">{data.error}</span> : data.updatedAt && (
@@ -133,6 +149,11 @@ function Dashboard({ session, onLogout }: { session: Session; onLogout: () => vo
         {tab.kind === 'simulation' && (
           <SimulationView token={session.token} status={data.simulation} isManager={isManager}
                           onChange={data.reload} onUnauthorized={onLogout} />
+        )}
+        {tab.kind === 'ed' && (
+          <EdView token={session.token} isManager={isManager} section={tab.section} onUnauthorized={onLogout}
+                  onSection={(section) => setTab({ kind: 'ed', section })}
+                  journeyLink={tab.runId && tab.patientId ? { runId: tab.runId, patientId: tab.patientId } : null} />
         )}
         {tab.kind === 'staff' && isManager && (
           <StaffView token={session.token} currentEmail={session.email} onUnauthorized={onLogout} />

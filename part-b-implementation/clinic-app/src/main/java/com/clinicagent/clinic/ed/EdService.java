@@ -1,0 +1,495 @@
+package com.clinicagent.clinic.ed;
+
+import com.clinicagent.clinic.ed.EdRecords.AdvisorMode;
+import com.clinicagent.clinic.ed.EdRecords.Diagnostics;
+import com.clinicagent.clinic.ed.EdRecords.EventRecord;
+import com.clinicagent.clinic.ed.EdRecords.Outcome;
+import com.clinicagent.clinic.ed.EdRecords.PatientRecord;
+import com.clinicagent.clinic.ed.EdRecords.Policy;
+import com.clinicagent.clinic.ed.EdRecords.RunRecords;
+import com.clinicagent.clinic.ed.EdRecords.StageRecord;
+import com.clinicagent.clinic.ed.EdRecords.StageStatus;
+import com.clinicagent.clinic.history.DatabaseSizeGuard;
+import com.clinicagent.clinic.simulation.ClinicModel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.Random;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntFunction;
+
+/**
+ * Owns ED runs: one live run at a time (played on the scheduler at a chosen speed, or stepped),
+ * batch runs for comparisons, and storing every run's records in {@code ed_*} tables when it ends.
+ * The live simulator lives in memory, like the clinic engine's run; a restart closes it as
+ * INTERRUPTED. Separate from the clinic simulation: the two can run side by side.
+ */
+@Service
+public class EdService {
+
+    private static final Logger log = LoggerFactory.getLogger(EdService.class);
+
+    public static final double MAX_SPEED = 120;
+    static final Duration HEARTBEAT = Duration.ofMillis(250);
+    static final int MAX_MINUTES_PER_BEAT = 10;
+
+    private final EdConfig config;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final TaskScheduler scheduler;
+    private final DatabaseSizeGuard sizeGuard;
+    private final Clock clock;
+    private final ReentrantLock lock = new ReentrantLock();
+
+    private Live live;
+
+    private static final class Live {
+        long runId;
+        EdSimulator sim;
+        Instant simStart;
+        double speed;
+        boolean autoTick;
+        ScheduledFuture<?> scheduled;
+        Instant lastBeat;
+        double minutesDue;
+    }
+
+    public EdService(EdConfig config, JdbcTemplate jdbc, TransactionTemplate tx, TaskScheduler scheduler,
+                     DatabaseSizeGuard sizeGuard, Clock clock) {
+        this.config = config;
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.scheduler = scheduler;
+        this.sizeGuard = sizeGuard;
+        this.clock = clock;
+    }
+
+    public EdConfig config() {
+        return config;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void closeInterruptedRuns() {
+        int closed = jdbc.update("update ed_runs set status = 'INTERRUPTED', stopped_at = now() where status = 'RUNNING'");
+        if (closed > 0) log.warn("{} ED run(s) were still running at startup; marked INTERRUPTED", closed);
+    }
+
+    // ------------------------------------------------------------------ live runs
+
+    public record StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed,
+                               Boolean autoTick) {
+    }
+
+    public record RunStatus(Long runId, boolean live, boolean running, String status, Long seed, Double traffic,
+                            Policy policy, Double speed, EdViews.Time now, String simDate, int horizonMinute,
+                            String configVersion, String configHash, String notice) {
+    }
+
+    public RunStatus start(StartRequest request, String user) {
+        lock.lock();
+        try {
+            if (live != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "An ED run is already going; stop it first");
+            long seed = request.seed() != null ? request.seed() : new Random().nextLong(1, 10_000_000);
+            double traffic = request.traffic() != null ? request.traffic() : 1.0;
+            if (traffic < 0.5 || traffic > 3.0) throw bad("traffic must be between 0.5 and 3.0");
+            double speed = request.speed() != null ? request.speed() : 30;
+            checkSpeed(speed);
+            Policy policy = new Policy(request.diagnostics() != null ? request.diagnostics() : Diagnostics.SEQUENTIAL,
+                    request.advisor() != null ? request.advisor() : AdvisorMode.SUGGEST);
+            Instant simStart = simStart();
+            EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy);
+            long runId = insertRun("LIVE", null, seed, traffic, policy, simStart, "RUNNING", user);
+            Live l = new Live();
+            l.runId = runId;
+            l.sim = sim;
+            l.simStart = simStart;
+            l.speed = speed;
+            l.autoTick = request.autoTick() == null || request.autoTick();
+            live = l;
+            if (l.autoTick) {
+                l.lastBeat = clock.instant();
+                l.scheduled = scheduler.scheduleAtFixedRate(this::heartbeat, HEARTBEAT);
+            }
+            log.info("ED run {} started: seed {}, traffic {}×, policy {}, speed {}×", runId, seed, traffic, policy, speed);
+            return status(l);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public RunStatus stop() {
+        lock.lock();
+        try {
+            Live l = requireLive();
+            finish(l, "STOPPED");
+            return runStatus(l.runId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Plays {@code minutes} simulated minutes right now (manual runs, tests, demos). */
+    public RunStatus step(int minutes) {
+        lock.lock();
+        try {
+            Live l = requireLive();
+            l.sim.advanceTo(l.sim.now() + minutes);
+            if (l.sim.finished()) {
+                finish(l, "COMPLETED");
+                return runStatus(l.runId);
+            }
+            return status(l);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public RunStatus speed(double speed) {
+        checkSpeed(speed);
+        lock.lock();
+        try {
+            Live l = requireLive();
+            l.speed = speed;
+            return status(l);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    void heartbeat() {
+        lock.lock();
+        try {
+            Live l = live;
+            if (l == null) return;
+            Instant beat = clock.instant();
+            l.minutesDue += Duration.between(l.lastBeat, beat).toMillis() / 60_000.0 * l.speed;
+            l.lastBeat = beat;
+            int whole = (int) Math.min(MAX_MINUTES_PER_BEAT, Math.floor(l.minutesDue));
+            if (whole <= 0) return;
+            l.minutesDue -= whole;
+            l.sim.advanceTo(l.sim.now() + whole);
+            if (l.sim.finished()) finish(l, "COMPLETED");
+        } catch (RuntimeException e) {
+            log.error("ED heartbeat failed; stopping the run", e);
+            if (live != null) finish(live, "STOPPED");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public RunStatus status() {
+        lock.lock();
+        try {
+            if (live != null) return status(live);
+        } finally {
+            lock.unlock();
+        }
+        Long last = jdbc.query("select id from ed_runs where mode = 'LIVE' order by id desc limit 1",
+                rs -> rs.next() ? rs.getLong(1) : null);
+        return last == null ? new RunStatus(null, false, false, null, null, null, null, null, null, null,
+                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice()) : runStatus(last);
+    }
+
+    // ------------------------------------------------------------------ operational actions
+
+    /** Who asked for an action: the advisor, a manager (with their login) or the AI agent. */
+    public record Actor(String kind, String name) {
+        String label() {
+            return kind;
+        }
+    }
+
+    public record ActionOutcome(boolean executed, String message, Long runId, EdViews.Time simTime) {
+    }
+
+    public ActionOutcome openStation(String stationId, String reason, Actor actor) {
+        return act(sim -> sim.openStation(stationId, actor.label(), withName(reason, actor)));
+    }
+
+    public ActionOutcome setAvailability(String resourceId, boolean available, String reason, Actor actor) {
+        return act(sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
+    }
+
+    public ActionOutcome suggest(String text, Actor actor) {
+        return act(sim -> sim.suggest(actor.label(), withName(text, actor)));
+    }
+
+    private ActionOutcome act(java.util.function.Function<EdSimulator, EdSimulator.ActionResult> action) {
+        lock.lock();
+        try {
+            if (live == null) return new ActionOutcome(false, "no ED run is in progress", null, null);
+            EdSimulator.ActionResult result = action.apply(live.sim);
+            int now = live.sim.now();
+            return new ActionOutcome(result.executed(), result.message(), live.runId, new EdViews.Time(now, clock(live.simStart).apply(now)));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static String withName(String text, Actor actor) {
+        if (text == null) return null;
+        return actor.name() == null || text.strip().length() < 10 ? text : text.strip() + " [" + actor.name() + "]";
+    }
+
+    /** The live simulated time, for logging agent actions; null if no run is going. */
+    public Instant liveSimTime() {
+        lock.lock();
+        try {
+            return live == null ? null : live.simStart.plus(Duration.ofMinutes(live.sim.now()));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // ------------------------------------------------------------------ reading a run
+
+    /** A run's records and its clock, from memory if it is the live run, else from the database. */
+    public record RunView(long runId, boolean live, RunRecords records, int nowMinute, IntFunction<String> clock,
+                          List<EdSimulator.ResourceView> resources, List<String> openExceptions, boolean finished) {
+    }
+
+    public Optional<RunView> view(long runId) {
+        lock.lock();
+        try {
+            if (live != null && live.runId == runId) {
+                return Optional.of(new RunView(runId, true, live.sim.records(), live.sim.now(), clock(live.simStart),
+                        live.sim.resources(), live.sim.openExceptions(), live.sim.finished()));
+            }
+        } finally {
+            lock.unlock();
+        }
+        return load(runId);
+    }
+
+    /** The live run's id, or the latest run's, for "current run" views. */
+    public Optional<Long> currentRunId() {
+        lock.lock();
+        try {
+            if (live != null) return Optional.of(live.runId);
+        } finally {
+            lock.unlock();
+        }
+        return Optional.ofNullable(jdbc.query("select id from ed_runs where mode = 'LIVE' order by id desc limit 1",
+                rs -> rs.next() ? rs.getLong(1) : null));
+    }
+
+    public record RunSummary(long id, String mode, Long comparisonId, long seed, double traffic, Policy policy,
+                             String status, Instant startedAt, Instant stoppedAt, int patients) {
+    }
+
+    public List<RunSummary> runs(int limit) {
+        return jdbc.query("""
+                select r.*, (select count(*) from ed_patients p where p.run_id = r.id) as patients
+                from ed_runs r order by r.id desc limit ?
+                """, (rs, i) -> new RunSummary(rs.getLong("id"), rs.getString("mode"),
+                (Long) rs.getObject("comparison_id"), rs.getLong("seed"), rs.getDouble("traffic"),
+                new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
+                rs.getString("status"), rs.getTimestamp("started_at").toInstant(),
+                rs.getTimestamp("stopped_at") == null ? null : rs.getTimestamp("stopped_at").toInstant(), rs.getInt("patients")), limit);
+    }
+
+    public RunStatus runStatus(long runId) {
+        lock.lock();
+        try {
+            if (live != null && live.runId == runId) return status(live);
+        } finally {
+            lock.unlock();
+        }
+        return jdbc.query("select * from ed_runs where id = ?", rs -> {
+            if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ED run " + runId + " not found");
+            Instant simStart = rs.getTimestamp("sim_started_at").toInstant();
+            int now = (int) Duration.between(simStart, rs.getTimestamp("sim_now").toInstant()).toMinutes();
+            return new RunStatus(runId, false, false, rs.getString("status"), rs.getLong("seed"), rs.getDouble("traffic"),
+                    new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
+                    null, new EdViews.Time(now, clock(simStart).apply(now)), simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(),
+                    rs.getInt("horizon_minutes"), rs.getString("config_version"), rs.getString("config_hash"), config.notice());
+        }, runId);
+    }
+
+    // ------------------------------------------------------------------ batch runs and storage
+
+    /** Stores a finished simulator as a run (batch runs of a comparison). Returns the run id. */
+    public long storeBatch(EdSimulator sim, Long comparisonId, String user) {
+        Instant simStart = simStart();
+        return tx.execute(status -> {
+            long runId = insertRun("BATCH", comparisonId, sim.inputs().seed(), sim.inputs().traffic(), sim.policy(), simStart,
+                    "COMPLETED", user);
+            writeRecords(runId, sim, simStart, "COMPLETED");
+            return runId;
+        });
+    }
+
+    public boolean historyWritesAllowed() {
+        return sizeGuard.historyWritesAllowed();
+    }
+
+    private void finish(Live l, String status) {
+        if (l.scheduled != null) l.scheduled.cancel(false);
+        live = null;
+        tx.executeWithoutResult(s -> writeRecords(l.runId, l.sim, l.simStart, status));
+        log.info("ED run {} {} at simulated minute {}", l.runId, status.toLowerCase(), l.sim.now());
+    }
+
+    private void writeRecords(long runId, EdSimulator sim, Instant simStart, String status) {
+        jdbc.update("update ed_runs set status = ?, sim_now = ?, stopped_at = ? where id = ?", status,
+                ts(simStart, sim.now()), Timestamp.from(clock.instant()), runId);
+        if (!sizeGuard.historyWritesAllowed()) {
+            log.warn("ED run {}: history writes are paused by the database size guard; records not stored", runId);
+            jdbc.update("insert into ed_events (run_id, sim_time, type, actor, detail) values (?, ?, 'NOT_STORED', 'SYSTEM', ?)",
+                    runId, ts(simStart, sim.now()), "Records not stored: the database size guard has paused history writes");
+            return;
+        }
+        RunRecords r = sim.records();
+        jdbc.batchUpdate("""
+                insert into ed_patients (run_id, patient_id, priority_level, pathway, route_revealed, arrived_at,
+                    triage_started_at, first_clinician_at, departed_at, outcome)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", r.patients(), 500, (ps, p) -> {
+            ps.setLong(1, runId);
+            ps.setString(2, p.patientId());
+            ps.setInt(3, p.level());
+            ps.setString(4, p.pathway());
+            ps.setBoolean(5, p.routeRevealed());
+            ps.setTimestamp(6, ts(simStart, p.arrivalMinute()));
+            ps.setTimestamp(7, ts(simStart, p.triageStartMinute()));
+            ps.setTimestamp(8, ts(simStart, p.firstClinicianMinute()));
+            ps.setTimestamp(9, ts(simStart, p.departedMinute()));
+            ps.setString(10, p.outcome().name());
+        });
+        jdbc.batchUpdate("""
+                insert into ed_stage_records (run_id, patient_id, stage, stage_order, status, prerequisites, ready_at,
+                    started_at, ended_at, staff_id, station_id, delay_reason)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", r.stages(), 500, (ps, s) -> {
+            ps.setLong(1, runId);
+            ps.setString(2, s.patientId());
+            ps.setString(3, s.stage());
+            ps.setInt(4, s.order());
+            ps.setString(5, s.status().name());
+            ps.setString(6, String.join(",", s.prerequisites()));
+            ps.setTimestamp(7, ts(simStart, s.readyMinute()));
+            ps.setTimestamp(8, ts(simStart, s.startedMinute()));
+            ps.setTimestamp(9, ts(simStart, s.endedMinute()));
+            ps.setString(10, s.staffId());
+            ps.setString(11, s.stationId());
+            ps.setString(12, s.delayReason());
+        });
+        jdbc.batchUpdate("""
+                insert into ed_events (run_id, sim_time, type, patient_id, stage, resource_id, actor, detail)
+                values (?, ?, ?, ?, ?, ?, ?, ?)""", r.events(), 500, (ps, e) -> {
+            ps.setLong(1, runId);
+            ps.setTimestamp(2, ts(simStart, e.minute()));
+            ps.setString(3, e.type());
+            ps.setString(4, e.patientId());
+            ps.setString(5, e.stage());
+            ps.setString(6, e.resourceId());
+            ps.setString(7, e.actor());
+            ps.setString(8, e.detail());
+        });
+    }
+
+    private Optional<RunView> load(long runId) {
+        List<Object[]> run = jdbc.query("select sim_started_at, sim_now from ed_runs where id = ?",
+                (rs, i) -> new Object[] {rs.getTimestamp(1).toInstant(), rs.getTimestamp(2).toInstant()}, runId);
+        if (run.isEmpty()) return Optional.empty();
+        Instant simStart = (Instant) run.getFirst()[0];
+        int now = minute(simStart, (Instant) run.getFirst()[1]);
+        List<PatientRecord> patients = jdbc.query("select * from ed_patients where run_id = ? order by arrived_at, patient_id",
+                (rs, i) -> new PatientRecord(rs.getString("patient_id"), rs.getInt("priority_level"), rs.getString("pathway"),
+                        rs.getBoolean("route_revealed"), minute(simStart, rs.getTimestamp("arrived_at")),
+                        minuteOrNull(simStart, rs.getTimestamp("triage_started_at")),
+                        minuteOrNull(simStart, rs.getTimestamp("first_clinician_at")),
+                        minuteOrNull(simStart, rs.getTimestamp("departed_at")), Outcome.valueOf(rs.getString("outcome"))), runId);
+        List<StageRecord> stages = jdbc.query("select * from ed_stage_records where run_id = ? order by id",
+                (rs, i) -> new StageRecord(rs.getString("patient_id"), rs.getString("stage"), rs.getInt("stage_order"),
+                        StageStatus.valueOf(rs.getString("status")),
+                        rs.getString("prerequisites").isEmpty() ? List.of() : Arrays.asList(rs.getString("prerequisites").split(",")),
+                        minuteOrNull(simStart, rs.getTimestamp("ready_at")), minuteOrNull(simStart, rs.getTimestamp("started_at")),
+                        minuteOrNull(simStart, rs.getTimestamp("ended_at")), rs.getString("staff_id"), rs.getString("station_id"),
+                        rs.getString("delay_reason")), runId);
+        List<EventRecord> events = jdbc.query("select * from ed_events where run_id = ? order by sim_time, id",
+                (rs, i) -> new EventRecord(minute(simStart, rs.getTimestamp("sim_time")), rs.getString("type"),
+                        rs.getString("patient_id"), rs.getString("stage"), rs.getString("resource_id"), rs.getString("actor"),
+                        rs.getString("detail")), runId);
+        return Optional.of(new RunView(runId, false, new RunRecords(patients, stages, events), now, clock(simStart),
+                List.of(), List.of(), true));
+    }
+
+    private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, Instant simStart,
+                           String status, String user) {
+        return jdbc.queryForObject("""
+                insert into ed_runs (mode, comparison_id, seed, traffic, diagnostics_policy, advisor_mode, config_version,
+                    config_hash, sim_started_at, sim_now, horizon_minutes, status, created_by)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning id""", Long.class,
+                mode, comparisonId, seed, traffic, policy.diagnostics().name(), policy.advisor().name(), config.version(),
+                config.hash(), Timestamp.from(simStart), Timestamp.from(simStart), config.clock().horizonMinutes(), status, user);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private RunStatus status(Live l) {
+        int now = l.sim.now();
+        return new RunStatus(l.runId, true, true, "RUNNING", l.sim.inputs().seed(), l.sim.inputs().traffic(), l.sim.policy(),
+                l.speed, new EdViews.Time(now, clock(l.simStart).apply(now)),
+                l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), l.sim.horizon(), config.version(),
+                config.hash(), config.notice());
+    }
+
+    private Live requireLive() {
+        if (live == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "No ED run is going");
+        return live;
+    }
+
+    private static void checkSpeed(double speed) {
+        if (speed < 1 || speed > MAX_SPEED) throw bad("speed must be between 1 and " + (int) MAX_SPEED);
+    }
+
+    private static ResponseStatusException bad(String message) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
+    }
+
+    /** The simulated day starts at the config's start time, today, on the clinic's clock. */
+    private Instant simStart() {
+        LocalDate today = clock.instant().atZone(ClinicModel.ZONE).toLocalDate();
+        return today.atTime(config.clock().startTime()).atZone(ClinicModel.ZONE).toInstant();
+    }
+
+    private static IntFunction<String> clock(Instant simStart) {
+        // The day ends at midnight: show it as 24:00, not as the next day's 00:00.
+        return minute -> {
+            String c = ClinicModel.clock(simStart.plus(Duration.ofMinutes(minute)));
+            return minute > 0 && c.equals("00:00") ? "24:00" : c;
+        };
+    }
+
+    private static Timestamp ts(Instant simStart, Integer minute) {
+        return minute == null ? null : Timestamp.from(simStart.plus(Duration.ofMinutes(minute)));
+    }
+
+    private static int minute(Instant simStart, Instant at) {
+        return (int) Duration.between(simStart, at).toMinutes();
+    }
+
+    private static int minute(Instant simStart, Timestamp at) {
+        return minute(simStart, at.toInstant());
+    }
+
+    private static Integer minuteOrNull(Instant simStart, Timestamp at) {
+        return at == null ? null : minute(simStart, at);
+    }
+}

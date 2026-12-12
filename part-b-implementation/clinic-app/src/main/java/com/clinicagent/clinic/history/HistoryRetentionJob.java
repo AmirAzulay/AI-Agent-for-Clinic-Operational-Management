@@ -77,6 +77,9 @@ public class HistoryRetentionJob {
         deleted.put("ai_scans", deleteOlderThan("ai_scans", "started_at", evidenceCutoff,
                 "and not exists (select 1 from ai_actions a where a.scan_id = t.id)"));
         deleted.put("evaluation_results", deleteOlderThan("evaluation_results", "created_at", evidenceCutoff, ""));
+        // ED runs are evaluation evidence too; deleting a run removes its patients, stages and events (cascade).
+        deleted.put("ed_comparisons", deleteOlderThan("ed_comparisons", "created_at", evidenceCutoff, ""));
+        deleted.put("ed_runs", deleteOlderThan("ed_runs", "started_at", evidenceCutoff, "and t.status <> 'RUNNING'"));
 
         RetentionResult result = new RetentionResult(now, cutoff, evidenceCutoff, deleted);
         record(result, reason);

@@ -100,7 +100,7 @@ class McpEndpointTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void theAgentListsTheSixToolsAndCallsThem() throws Exception {
+    void theAgentListsTheClinicAndEdToolsAndCallsThem() throws Exception {
         String sessionId = session();
 
         JsonNode tools = body(post(AGENT_TOKEN, sessionId, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"))
@@ -108,7 +108,8 @@ class McpEndpointTest extends PostgresIntegrationTest {
         List<String> names = new ArrayList<>();
         tools.forEach(t -> names.add(t.path("name").asText()));
         assertThat(names).containsExactlyInAnyOrder("get_clinic_state", "open_room", "create_alert",
-                "escalate_department_status", "request_medication_restock", "write_summary");
+                "escalate_department_status", "request_medication_restock", "write_summary",
+                "get_ed_state", "open_ed_station", "suggest_ed_action");
 
         JsonNode state = body(post(AGENT_TOKEN, sessionId, """
                 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_clinic_state","arguments":{}}}"""));

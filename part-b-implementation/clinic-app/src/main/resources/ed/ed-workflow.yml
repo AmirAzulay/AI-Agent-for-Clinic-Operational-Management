@@ -1,0 +1,127 @@
+# Emergency department (ED) workflow for the simulator (docs/ed-workflow.md).
+#
+# EVERY NUMBER IN THIS FILE IS SYNTHETIC. It is a demonstration value chosen so queues form at the
+# congested traffic level, not a clinical standard, a triage rule or a figure from any hospital.
+# Priority levels are synthetic labels (1 = served first), assigned by the input generator, never by
+# the agent. Change this file, not the code, to change the workflow; the version and a hash of the
+# file are stored with every run so a run can be replayed.
+
+version: ed-demo-1
+notice: Synthetic demonstration workflow. Not clinical guidance; not data from any hospital.
+
+clock:
+  start: "08:00"
+  # Patients arrive for 12 hours; the run then continues until midnight so queues can drain.
+  # Anyone still in the ED at the horizon is reported as "in progress", never as completed.
+  arrivalMinutes: 720
+  horizonMinutes: 960
+
+arrivals:
+  # Mean arrivals per hour at traffic 1.0, shaped by the hourly profile (one entry per arrival hour).
+  basePerHour: 5.0
+  hourlyProfile: [0.6, 0.8, 1.0, 1.2, 1.3, 1.3, 1.2, 1.1, 1.0, 0.9, 0.8, 0.8]
+
+# Synthetic priority levels. share: share of arrivals. diagnosticsShare: share routed to the
+# pathway with diagnostics. admitShare: share of diagnostic patients transferred to inpatient care.
+# patienceMinutes: how long a patient waits for the first clinician before walking out (null = stays).
+levels:
+  - { level: 1, share: 0.03, diagnosticsShare: 0.90, admitShare: 0.70, patienceMinutes: null }
+  - { level: 2, share: 0.15, diagnosticsShare: 0.80, admitShare: 0.45, patienceMinutes: null }
+  - { level: 3, share: 0.42, diagnosticsShare: 0.55, admitShare: 0.20, patienceMinutes: { min: 180, max: 300 } }
+  - { level: 4, share: 0.28, diagnosticsShare: 0.20, admitShare: 0.05, patienceMinutes: { min: 90, max: 240 } }
+  - { level: 5, share: 0.12, diagnosticsShare: 0.05, admitShare: 0.00, patienceMinutes: { min: 60, max: 180 } }
+
+# Staff and their qualifications. A stage can only be done by someone with its qualification.
+staff:
+  - { id: CLK-1, name: Registration clerk 1, qualifications: [REGISTRATION] }
+  - { id: RN-1,  name: Nurse 1,              qualifications: [TRIAGE, NURSING] }
+  - { id: RN-2,  name: Nurse 2,              qualifications: [TRIAGE, NURSING] }
+  - { id: RN-3,  name: Nurse 3,              qualifications: [NURSING] }
+  - { id: MD-1,  name: Physician 1,          qualifications: [PHYSICIAN] }
+  - { id: MD-2,  name: Physician 2,          qualifications: [PHYSICIAN] }
+  - { id: RAD-1, name: Radiographer 1,       qualifications: [RADIOGRAPHY] }
+  - { id: RAD-2, name: Radiographer 2,       qualifications: [RADIOGRAPHY] }
+  - { id: PT-1,  name: Porter 1,             qualifications: [TRANSPORT] }
+
+# Rooms and equipment. X-ray is the constrained diagnostics resource: one room open, one standby
+# room that only an authorized action may open (and only while an eligible radiographer is free).
+stations:
+  - { id: EX-1, name: Exam bay 1, type: EXAM_BAY }
+  - { id: EX-2, name: Exam bay 2, type: EXAM_BAY }
+  - { id: EX-3, name: Exam bay 3, type: EXAM_BAY }
+  - { id: XR-1, name: X-ray room 1, type: XRAY_ROOM }
+  - { id: XR-2, name: X-ray room 2 (standby), type: XRAY_ROOM, open: false, standby: true }
+
+# Exogenous availability changes, identical for every policy. A person going off finishes the
+# patient in hand first (no preemption).
+availabilityChanges:
+  - { at: "12:00", resource: RN-1,  available: false, note: synthetic break }
+  - { at: "12:30", resource: RN-1,  available: true,  note: back from break }
+  - { at: "16:00", resource: RAD-2, available: false, note: synthetic end of shift }
+
+# Stage catalogue. SERVICE stages need the patient present plus the listed qualification (and
+# station type, if any); DELAY stages hold no resource (results, waiting for an inpatient bed).
+# minutes: uniform whole minutes, drawn once per patient from the input stream.
+stages:
+  REGISTRATION:      { label: Registration,           area: Reception,      kind: SERVICE, qualification: REGISTRATION, minutes: { min: 3, max: 6 } }
+  TRIAGE:            { label: Triage,                 area: Triage,         kind: SERVICE, qualification: TRIAGE,       minutes: { min: 4, max: 8 }, milestone: TRIAGE }
+  VITALS:            { label: Vital signs,            area: Triage,         kind: SERVICE, qualification: NURSING,      minutes: { min: 4, max: 8 } }
+  FIRST_ASSESSMENT:  { label: First clinician assessment, area: Exam area,  kind: SERVICE, qualification: PHYSICIAN, stationType: EXAM_BAY, minutes: { min: 10, max: 25 }, milestone: FIRST_CLINICIAN }
+  LAB_DRAW:          { label: Lab sample,             area: Laboratory,     kind: SERVICE, qualification: NURSING,      minutes: { min: 5, max: 10 } }
+  LAB_RESULT:        { label: Lab result turnaround,  area: Laboratory,     kind: DELAY,                                minutes: { min: 40, max: 70 } }
+  TRANSFER_TO_IMAGING: { label: Transfer to imaging,  area: Transport,      kind: SERVICE, qualification: TRANSPORT,    minutes: { min: 5, max: 10 } }
+  IMAGING:           { label: X-ray,                  area: Imaging,        kind: SERVICE, qualification: RADIOGRAPHY, stationType: XRAY_ROOM, minutes: { min: 15, max: 30 } }
+  IMAGING_REPORT:    { label: Imaging report turnaround, area: Imaging,     kind: DELAY,                                minutes: { min: 20, max: 40 } }
+  REASSESSMENT:      { label: Clinician reassessment, area: Exam area,      kind: SERVICE, qualification: PHYSICIAN, stationType: EXAM_BAY, minutes: { min: 8, max: 15 } }
+  DISCHARGE:         { label: Discharge,              area: Exam area,      kind: SERVICE, qualification: NURSING,      minutes: { min: 5, max: 10 } }
+  BED_WAIT:          { label: Waiting for inpatient bed, area: Boarding,    kind: DELAY,                                minutes: { min: 30, max: 180 } }
+  TRANSFER_TO_WARD:  { label: Transfer to inpatient ward, area: Transport,  kind: SERVICE, qualification: TRANSPORT,    minutes: { min: 10, max: 15 } }
+
+# Predefined simulated routes. after: prerequisites (gates). revealAt: the stage at whose end the
+# step becomes known (ARRIVAL = from the start); until then the journey shows the route as "not
+# known yet". when: the step applies only to that disposition (decided at reassessment by the
+# synthetic input). group/branch: steps that may run in parallel under the PARALLEL policy, if the
+# group allows it; otherwise branch 2 starts only after branch 1 is complete.
+pathways:
+  NO_DIAGNOSTICS:
+    label: Assessment only
+    steps:
+      - { stage: REGISTRATION,     revealAt: ARRIVAL }
+      - { stage: TRIAGE,           revealAt: ARRIVAL, after: [REGISTRATION] }
+      - { stage: VITALS,           revealAt: ARRIVAL, after: [TRIAGE] }
+      - { stage: FIRST_ASSESSMENT, revealAt: ARRIVAL, after: [VITALS] }
+      - { stage: DISCHARGE,        revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT] }
+  WITH_DIAGNOSTICS:
+    label: Assessment with lab and imaging
+    steps:
+      - { stage: REGISTRATION,        revealAt: ARRIVAL }
+      - { stage: TRIAGE,              revealAt: ARRIVAL, after: [REGISTRATION] }
+      - { stage: VITALS,              revealAt: ARRIVAL, after: [TRIAGE] }
+      - { stage: FIRST_ASSESSMENT,    revealAt: ARRIVAL, after: [VITALS] }
+      - { stage: LAB_DRAW,            revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT], group: DIAGNOSTICS, branch: 1 }
+      - { stage: LAB_RESULT,          revealAt: FIRST_ASSESSMENT, after: [LAB_DRAW],         group: DIAGNOSTICS, branch: 1 }
+      - { stage: TRANSFER_TO_IMAGING, revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT], group: DIAGNOSTICS, branch: 2 }
+      - { stage: IMAGING,             revealAt: FIRST_ASSESSMENT, after: [TRANSFER_TO_IMAGING], group: DIAGNOSTICS, branch: 2 }
+      - { stage: IMAGING_REPORT,      revealAt: FIRST_ASSESSMENT, after: [IMAGING],          group: DIAGNOSTICS, branch: 2 }
+      - { stage: REASSESSMENT,        revealAt: FIRST_ASSESSMENT, after: [LAB_RESULT, IMAGING_REPORT] }
+      - { stage: DISCHARGE,           revealAt: REASSESSMENT, after: [REASSESSMENT], when: DISCHARGE }
+      - { stage: BED_WAIT,            revealAt: REASSESSMENT, after: [REASSESSMENT], when: ADMIT }
+      - { stage: TRANSFER_TO_WARD,    revealAt: REASSESSMENT, after: [BED_WAIT],     when: ADMIT }
+
+parallelGroups:
+  DIAGNOSTICS: { label: Lab and imaging, parallelAllowed: true }
+
+# The deterministic advisor watches one constrained resource. When the queue for the stage reaches
+# the trigger it suggests (SUGGEST) or performs (AUTO) the one authorized action: opening the
+# standby station, after the same backend checks an agent's request goes through.
+advisor:
+  stage: IMAGING
+  stationType: XRAY_ROOM
+  queueTrigger: 3
+  checkEveryMinutes: 5
+
+# Synthetic demonstration targets, used only to count "violations" in reports. NOT clinical targets.
+targets:
+  - { name: Arrival to triage,          from: ARRIVAL, to: TRIAGE,          minutes: 30 }
+  - { name: Arrival to first clinician, from: ARRIVAL, to: FIRST_CLINICIAN, minutes: 90 }
+  - { name: ED length of stay,          from: ARRIVAL, to: DEPARTURE,       minutes: 300 }

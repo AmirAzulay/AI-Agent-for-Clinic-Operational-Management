@@ -1,0 +1,236 @@
+package com.clinicagent.clinic.ed;
+
+import com.clinicagent.clinic.ed.EdRecords.AdvisorMode;
+import com.clinicagent.clinic.ed.EdRecords.Diagnostics;
+import com.clinicagent.clinic.ed.EdRecords.EventRecord;
+import com.clinicagent.clinic.ed.EdRecords.Policy;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
+import java.util.stream.LongStream;
+
+/**
+ * The ED workflow API (docs/ed-workflow.md). Separate from /api/simulation, which keeps serving the
+ * clinic demo unchanged. Any signed-in staff member can read; starting runs, operational actions
+ * and comparisons are for the clinic manager, like the clinic simulation controls.
+ */
+@RestController
+@RequestMapping("/api/ed")
+@Validated
+@Tag(name = "ED workflow", description = "Synthetic emergency-department workflow simulation")
+public class EdController {
+
+    private final EdService ed;
+    private final EdComparisonService comparisons;
+
+    public EdController(EdService ed, EdComparisonService comparisons) {
+        this.ed = ed;
+        this.comparisons = comparisons;
+    }
+
+    // ------------------------------------------------------------------ config and runs
+
+    public record ConfigView(String version, String hash, String notice, String start, int arrivalMinutes, int horizonMinutes,
+                             List<EdConfig.Staff> staff, List<EdConfig.Station> stations, Map<String, EdConfig.StageDef> stages,
+                             Map<String, EdConfig.Pathway> pathways, Map<String, EdConfig.ParallelGroup> parallelGroups,
+                             EdConfig.Advisor advisor, List<EdConfig.Target> targets,
+                             List<EdConfig.AvailabilityChange> availabilityChanges) {
+    }
+
+    @GetMapping("/config")
+    public ConfigView config() {
+        EdConfig c = ed.config();
+        return new ConfigView(c.version(), c.hash(), c.notice(), c.clock().start(), c.clock().arrivalMinutes(),
+                c.clock().horizonMinutes(), c.staff(), c.stations(), c.stages(), c.pathways(), c.parallelGroups(), c.advisor(),
+                c.targets(), c.availabilityChanges());
+    }
+
+    @GetMapping("/status")
+    public EdService.RunStatus status() {
+        return ed.status();
+    }
+
+    public record StartRunRequest(
+            @Min(1) Long seed,
+            @DecimalMin("0.5") @DecimalMax("3.0") Double traffic,
+            Diagnostics diagnostics,
+            AdvisorMode advisor,
+            @DecimalMin("1.0") @DecimalMax("120.0") Double speed,
+            Boolean autoTick) {
+    }
+
+    @PostMapping("/runs")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.RunStatus start(@Valid @RequestBody(required = false) StartRunRequest body, Authentication auth) {
+        StartRunRequest r = body != null ? body : new StartRunRequest(null, null, null, null, null, null);
+        return ed.start(new EdService.StartRequest(r.seed(), r.traffic(), r.diagnostics(), r.advisor(), r.speed(), r.autoTick()),
+                auth.getName());
+    }
+
+    @PostMapping("/runs/stop")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.RunStatus stop() {
+        return ed.stop();
+    }
+
+    @PostMapping("/runs/step")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.RunStatus step(@RequestParam(defaultValue = "1") @Min(1) @Max(1440) int minutes) {
+        return ed.step(minutes);
+    }
+
+    public record SpeedRequest(@NotNull @DecimalMin("1.0") @DecimalMax("120.0") Double speed) {
+    }
+
+    @PutMapping("/runs/speed")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.RunStatus speed(@Valid @RequestBody SpeedRequest body) {
+        return ed.speed(body.speed());
+    }
+
+    @GetMapping("/runs")
+    public List<EdService.RunSummary> runs(@RequestParam(defaultValue = "30") @Min(1) @Max(200) int limit) {
+        return ed.runs(limit);
+    }
+
+    @GetMapping("/runs/{runId}")
+    public EdService.RunStatus run(@PathVariable long runId) {
+        return ed.runStatus(runId);
+    }
+
+    @GetMapping("/runs/{runId}/flow")
+    public EdViews.Flow flow(@PathVariable long runId) {
+        EdService.RunView v = view(runId);
+        return EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
+    }
+
+    public record MetricsView(EdViews.Time at, boolean live, String notice, EdMetrics.RunMetrics all,
+                              Map<String, EdMetrics.RunMetrics> slices) {
+    }
+
+    @GetMapping("/runs/{runId}/metrics")
+    public MetricsView metrics(@PathVariable long runId) {
+        EdService.RunView v = view(runId);
+        Map<String, Predicate<EdRecords.PatientRecord>> slices = new LinkedHashMap<>();
+        slices.put("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway()));
+        slices.put("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway()));
+        slices.put("Priority levels 1–2", p -> p.level() <= 2);
+        slices.put("Priority level 3", p -> p.level() == 3);
+        slices.put("Priority levels 4–5", p -> p.level() >= 4);
+        Map<String, EdMetrics.RunMetrics> bySlice = new LinkedHashMap<>();
+        slices.forEach((name, test) -> bySlice.put(name, EdMetrics.of(ed.config(), v.records(), v.nowMinute(), test)));
+        return new MetricsView(new EdViews.Time(v.nowMinute(), v.clock().apply(v.nowMinute())), v.live(), ed.config().notice(),
+                EdMetrics.of(ed.config(), v.records(), v.nowMinute()), bySlice);
+    }
+
+    @GetMapping("/runs/{runId}/patients")
+    public List<EdViews.PatientRow> patients(@PathVariable long runId, @RequestParam(required = false) String q) {
+        EdService.RunView v = view(runId);
+        return EdViews.patients(ed.config(), v.records(), v.nowMinute(), q, v.clock());
+    }
+
+    /** One synthetic patient's journey: every stage with its times, time per area, total time in the ED. */
+    @GetMapping("/runs/{runId}/patients/{patientId}")
+    public EdViews.Journey journey(@PathVariable long runId, @PathVariable String patientId) {
+        EdService.RunView v = view(runId);
+        return EdViews.journey(ed.config(), v.records(), patientId, v.nowMinute(), v.clock())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "No patient " + patientId + " in ED run " + runId));
+    }
+
+    @GetMapping("/runs/{runId}/events")
+    public List<EventRecord> events(@PathVariable long runId, @RequestParam(required = false) List<String> type,
+                                    @RequestParam(defaultValue = "200") @Min(1) @Max(5000) int limit) {
+        EdService.RunView v = view(runId);
+        return v.records().events().stream().filter(e -> type == null || type.contains(e.type()))
+                .sorted((a, b) -> Integer.compare(b.minute(), a.minute())).limit(limit).toList();
+    }
+
+    private EdService.RunView view(long runId) {
+        return ed.view(runId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ED run " + runId + " not found"));
+    }
+
+    // ------------------------------------------------------------------ operational actions
+
+    public record OpenStationRequest(@NotBlank String stationId, @NotBlank String reason) {
+    }
+
+    /** A manager applies the one authorized action; it goes through the same checks as the advisor and the agent. */
+    @PostMapping("/actions/open-station")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.ActionOutcome openStation(@Valid @RequestBody OpenStationRequest body, Authentication auth) {
+        return ed.openStation(body.stationId(), body.reason(), new EdService.Actor("MANAGER", auth.getName()));
+    }
+
+    public record AvailabilityRequest(@NotBlank String resourceId, @NotNull Boolean available, @NotBlank String reason) {
+    }
+
+    @PostMapping("/actions/availability")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.ActionOutcome availability(@Valid @RequestBody AvailabilityRequest body, Authentication auth) {
+        return ed.setAvailability(body.resourceId(), body.available(), body.reason(), new EdService.Actor("MANAGER", auth.getName()));
+    }
+
+    // ------------------------------------------------------------------ comparisons
+
+    public record ComparisonRequest(
+            List<Long> seeds,
+            @Min(1) @Max(EdComparison.MAX_SEEDS) Integer seedCount,
+            @Min(1) Long firstSeed,
+            List<Double> trafficLevels,
+            Diagnostics baselineDiagnostics, AdvisorMode baselineAdvisor,
+            Diagnostics candidateDiagnostics, AdvisorMode candidateAdvisor) {
+    }
+
+    /**
+     * Defaults: seeds 1–10, normal (1.0×) and congested (1.4×) traffic, sequential diagnostics vs the
+     * allowed parallel option, advisor off in both so only the diagnostics policy differs.
+     */
+    @PostMapping("/comparisons")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdComparisonService.Stored compare(@Valid @RequestBody(required = false) ComparisonRequest body, Authentication auth) {
+        ComparisonRequest r = body != null ? body : new ComparisonRequest(null, null, null, null, null, null, null, null);
+        List<Long> seeds = r.seeds() != null && !r.seeds().isEmpty() ? r.seeds()
+                : LongStream.range(0, r.seedCount() != null ? r.seedCount() : 10)
+                .map(i -> (r.firstSeed() != null ? r.firstSeed() : 1) + i).boxed().toList();
+        List<Double> traffic = r.trafficLevels() != null && !r.trafficLevels().isEmpty() ? r.trafficLevels() : List.of(1.0, 1.4);
+        Policy baseline = new Policy(r.baselineDiagnostics() != null ? r.baselineDiagnostics() : Diagnostics.SEQUENTIAL,
+                r.baselineAdvisor() != null ? r.baselineAdvisor() : AdvisorMode.OFF);
+        Policy candidate = new Policy(r.candidateDiagnostics() != null ? r.candidateDiagnostics() : Diagnostics.PARALLEL,
+                r.candidateAdvisor() != null ? r.candidateAdvisor() : AdvisorMode.OFF);
+        return comparisons.compare(new EdComparison.Request(seeds, traffic, baseline, candidate), auth.getName());
+    }
+
+    @GetMapping("/comparisons")
+    public List<EdComparisonService.Listed> comparisons(@RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit) {
+        return comparisons.list(limit);
+    }
+
+    @GetMapping("/comparisons/{id}")
+    public EdComparisonService.Stored comparison(@PathVariable long id) {
+        return comparisons.find(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Comparison " + id + " not found"));
+    }
+}

@@ -274,6 +274,16 @@ between are logged under it. Staff read the decisions at `GET /api/agent/runs`.
 To try the tools by hand, point any MCP client at `http://localhost:8080/mcp` with the header
 `Authorization: Bearer <token>`.
 
+## Emergency-department workflow (synthetic)
+
+A separate, selectable ED simulation sits next to the clinic demo: the **ED workflow** tab and
+`/api/ed/**`. It covers synthetic patients through registration, triage, vitals, first clinician, optional
+lab and imaging, and discharge or inpatient transfer, with a per-patient journey, a live flow view and paired
+policy comparisons. Three more MCP tools come with it: `get_ed_state`, `open_ed_station` and `suggest_ed_action`.
+The data is synthetic only. See [docs/ed-workflow.md](docs/ed-workflow.md) for the design, how to run it, the
+measured results, traceability, assumptions and open questions, and
+[docs/requirements-refinement-draft.md](docs/requirements-refinement-draft.md) for the project-book draft.
+
 ## Tests
 
 ```bash
@@ -297,6 +307,7 @@ request, plus the frontend build. No API keys are needed for tests.
 | 2 Simulation engine | done – tick-based simulated clock, arrivals, treatment, walkouts, status rules, medication use, snapshots, scenarios, start/stop/step API, history snapshots and trends, dashboard controls |
 | 3 Tools + validation | done – six validated tools (V7) exposed as an MCP server at `/mcp`, service-token access, every call logged under an agent run |
 | Storage budget | done – `supabase` profile and `DatabaseSizeGuard` keep the database under Supabase Free's 500 MB |
+| ED workflow | done – synthetic ED simulation (V9), patient journeys, flow view, paired comparisons, 3 ED agent tools |
 | 4 AI agent | |
 | 5 Dashboard | in progress – login, live clinic view, staff accounts and simulation controls done; AI recommendations and history, summary view to come |
 | 6 Evaluation harness | |

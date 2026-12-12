@@ -1,0 +1,256 @@
+package com.clinicagent.clinic.ed;
+
+import com.clinicagent.clinic.PostgresIntegrationTest;
+import com.clinicagent.clinic.agent.EdToolService;
+import com.clinicagent.clinic.agent.ToolResult;
+import com.clinicagent.clinic.auth.AuthController.LoginRequest;
+import com.clinicagent.clinic.auth.AuthController.LoginResponse;
+import com.clinicagent.clinic.auth.StaffAccountController.CreateStaffAccountRequest;
+import com.clinicagent.clinic.auth.StaffAccountController.StaffAccountDto;
+import com.clinicagent.clinic.auth.StaffAccountController.UpdateStaffAccountRequest;
+import com.clinicagent.clinic.model.UserRole;
+import com.clinicagent.clinic.simulation.SimulationController;
+import com.clinicagent.clinic.simulation.SimulationEngine;
+import com.clinicagent.clinic.simulation.SimulationEngineTest;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** The ED workflow over HTTP against PostgreSQL, next to the clinic demo. */
+class EdApiTest extends PostgresIntegrationTest {
+
+    @Autowired
+    TestRestTemplate rest;
+
+    @Autowired
+    EdService ed;
+
+    @Autowired
+    EdToolService edTools;
+
+    @Autowired
+    SimulationEngine clinic;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @AfterEach
+    void cleanUp() {
+        cleanEdData(ed, jdbc);
+        SimulationEngineTest.cleanSimulationData(clinic, jdbc);
+    }
+
+    static void cleanEdData(EdService ed, JdbcTemplate jdbc) {
+        try {
+            ed.stop();
+        } catch (ResponseStatusException notRunning) {
+            // nothing live
+        }
+        jdbc.update("delete from ed_runs");
+        jdbc.update("delete from ed_comparisons");
+    }
+
+    private String token(String email, String password) {
+        return rest.postForEntity("/api/auth/login", new LoginRequest(email, password), LoginResponse.class).getBody().token();
+    }
+
+    private HttpEntity<Object> with(String token, Object body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        return new HttpEntity<>(body, headers);
+    }
+
+    private String manager() {
+        return token("manager@clinic.local", "manager123");
+    }
+
+    private <T> T call(String token, HttpMethod method, String path, Object body, Class<T> type) {
+        ResponseEntity<T> response = rest.exchange(path, method, with(token, body), type);
+        assertThat(response.getStatusCode().is2xxSuccessful()).as(method + " " + path + " → " + response.getStatusCode()).isTrue();
+        return response.getBody();
+    }
+
+    private long startRun(String token, long seed, double traffic, String advisor) {
+        JsonNode status = call(token, HttpMethod.POST, "/api/ed/runs",
+                Map.of("seed", seed, "traffic", traffic, "advisor", advisor, "autoTick", false), JsonNode.class);
+        assertThat(status.path("running").asBoolean()).isTrue();
+        return status.path("runId").asLong();
+    }
+
+    @Test
+    void aReviewerStartsAnEdRunFollowsAPatientAndTheJourneyIsStored() {
+        String manager = manager();
+        long runId = startRun(manager, 1, 1.4, "SUGGEST");
+        JsonNode stepped = call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=300", null, JsonNode.class);
+        assertThat(stepped.path("now").path("clock").asText()).isEqualTo("13:00");
+
+        String staff = token("staff@clinic.local", "staff123");
+        JsonNode flow = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/flow", null, JsonNode.class);
+        assertThat(flow.path("stages")).isNotEmpty();
+        assertThat(flow.path("resources")).anyMatch(r -> r.path("id").asText().equals("XR-2") && r.path("state").asText().equals("CLOSED"));
+        assertThat(flow.path("counts").path("arrived").asInt()).isPositive();
+
+        JsonNode patients = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients", null, JsonNode.class);
+        String first = patients.get(0).path("patientId").asText();
+        assertThat(first).isEqualTo("ED-0001");
+
+        JsonNode live = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients/" + first, null, JsonNode.class);
+        assertThat(live.path("stages")).isNotEmpty();
+        assertThat(live.path("stages").get(0).path("stage").asText()).isEqualTo("REGISTRATION");
+        assertThat(live.path("byArea")).isNotEmpty();
+
+        call(manager, HttpMethod.POST, "/api/ed/runs/stop", null, JsonNode.class);
+        int arrived = flow.path("counts").path("arrived").asInt();
+        assertThat(jdbc.queryForObject("select count(*) from ed_patients where run_id = ?", Integer.class, runId)).isEqualTo(arrived);
+        assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ?", Integer.class, runId)).isPositive();
+        assertThat(jdbc.queryForObject("select status from ed_runs where id = ?", String.class, runId)).isEqualTo("STOPPED");
+
+        // The stored journey reads back exactly as it was shown live.
+        JsonNode stored = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients/" + first, null, JsonNode.class);
+        assertThat(stored).isEqualTo(live);
+
+        JsonNode metrics = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/metrics", null, JsonNode.class);
+        JsonNode counts = metrics.path("all").path("counts");
+        assertThat(counts.path("completed").asInt() + counts.path("walkedOut").asInt() + counts.path("inProgress").asInt())
+                .as("every arrival is completed, walked out or still in progress").isEqualTo(counts.path("arrived").asInt());
+        assertThat(metrics.path("all").path("lengthOfStay").path("n").asInt()).isEqualTo(counts.path("completed").asInt());
+    }
+
+    @Test
+    void onlyTheManagerControlsEdRunsAndActions() {
+        String staff = token("staff@clinic.local", "staff123");
+        String reception = token("reception@clinic.local", "reception123");
+        for (String t : List.of(staff, reception)) {
+            assertThat(rest.exchange("/api/ed/runs", HttpMethod.POST, with(t, Map.of()), String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/actions/open-station", HttpMethod.POST,
+                    with(t, Map.of("stationId", "XR-2", "reason", "trying without the manager role")), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/comparisons", HttpMethod.POST, with(t, Map.of()), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/status", HttpMethod.GET, with(t, null), String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        }
+        assertThat(rest.getForEntity("/api/ed/status", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void changedCredentialsNeverKeepTheRightToAct() {
+        String manager = manager();
+        startRun(manager, 1, 1.4, "OFF");
+        String email = "ed-" + UUID.randomUUID() + "@clinic.local";
+        StaffAccountDto account = call(manager, HttpMethod.POST, "/api/users",
+                new CreateStaffAccountRequest(email, "ED test manager", "secret-pass-1", UserRole.CLINIC_MANAGER), StaffAccountDto.class);
+        String token = token(email, "secret-pass-1");
+        Map<String, Object> open = Map.of("stationId", "XR-2", "reason", "testing access after a role change");
+        assertThat(rest.exchange("/api/ed/actions/open-station", HttpMethod.POST, with(token, open), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        call(manager, HttpMethod.PATCH, "/api/users/" + account.id(), new UpdateStaffAccountRequest(null, UserRole.MEDICAL_STAFF, null, null), String.class);
+        assertThat(rest.exchange("/api/ed/actions/open-station", HttpMethod.POST, with(token, open), String.class).getStatusCode())
+                .as("same token, role downgraded").isEqualTo(HttpStatus.FORBIDDEN);
+
+        call(manager, HttpMethod.PATCH, "/api/users/" + account.id(), new UpdateStaffAccountRequest(null, UserRole.CLINIC_MANAGER, false, null), String.class);
+        assertThat(rest.exchange("/api/ed/actions/open-station", HttpMethod.POST, with(token, open), String.class).getStatusCode())
+                .as("same token, account deactivated").isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    /**
+     * Seed 1 at 1.4× traffic: by 14:50 at least three patients wait for X-ray. The agent may open
+     * the standby room only while a second radiographer is on shift and free to work it.
+     */
+    @Test
+    void theAgentsActionIsCheckedAgainstAvailabilityAndEveryAttemptIsLogged() {
+        String manager = manager();
+        long runId = startRun(manager, 1, 1.4, "OFF");
+        assertThat(edTools.openEdStation("XR-2", "testing before any queue has formed").executed()).isFalse();
+
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=410", null, JsonNode.class);
+        JsonNode flow = call(manager, HttpMethod.GET, "/api/ed/runs/" + runId + "/flow", null, JsonNode.class);
+        JsonNode imaging = null;
+        for (JsonNode s : flow.path("stages")) if (s.path("stage").asText().equals("IMAGING")) imaging = s;
+        assertThat(imaging.path("waiting").asInt()).as("X-ray queue at 14:50").isGreaterThanOrEqualTo(3);
+
+        JsonNode off = call(manager, HttpMethod.POST, "/api/ed/actions/availability",
+                Map.of("resourceId", "RAD-2", "available", false, "reason", "synthetic test: radiographer called away"), JsonNode.class);
+        assertThat(off.path("executed").asBoolean()).isTrue();
+        ToolResult refused = edTools.openEdStation("XR-2", "X-ray queue of 3+, open the standby room");
+        assertThat(refused.executed()).isFalse();
+        assertThat(refused.result()).contains("adds no capacity").contains("Recorded for staff review");
+
+        call(manager, HttpMethod.POST, "/api/ed/actions/availability",
+                Map.of("resourceId", "RAD-2", "available", true, "reason", "synthetic test: radiographer is back"), JsonNode.class);
+        ToolResult opened = edTools.openEdStation("XR-2", "X-ray queue of 3+ and RAD-2 free, open the standby room");
+        assertThat(opened.executed()).isTrue();
+        assertThat(edTools.suggestEdAction("Consider a second porter for transfers to imaging this afternoon.").executed()).isTrue();
+
+        assertThat(jdbc.queryForList("select executed from ai_actions where tool = 'ED_OPEN_STATION' order by id", Boolean.class))
+                .containsExactly(false, false, true);
+        assertThat(jdbc.queryForObject("select explanation from ai_actions where tool = 'ED_OPEN_STATION' and executed", String.class))
+                .contains("RAD-2 free");
+        assertThat(jdbc.queryForObject("select count(*) from ai_actions where tool = 'ED_SUGGEST'", Integer.class)).isEqualTo(1);
+
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=60", null, JsonNode.class);
+        call(manager, HttpMethod.POST, "/api/ed/runs/stop", null, JsonNode.class);
+        assertThat(jdbc.queryForList("select type from ed_events where run_id = ? and actor = 'AGENT' order by id", String.class, runId))
+                .containsExactly("ACTION_REJECTED", "REVIEW_REQUESTED", "ACTION_REJECTED", "REVIEW_REQUESTED", "ACTION_EXECUTED", "SUGGESTION");
+        assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ? and station_id = 'XR-2'", Integer.class, runId))
+                .as("patients X-rayed in the opened room").isPositive();
+    }
+
+    @Test
+    void aPairedComparisonRunsBothPoliciesOnIdenticalInputsAndStoresEveryRun() {
+        String manager = manager();
+        JsonNode stored = call(manager, HttpMethod.POST, "/api/ed/comparisons",
+                Map.of("seedCount", 3, "trafficLevels", List.of(1.0)), JsonNode.class);
+        JsonNode scenario = stored.path("report").path("scenarios").get(0);
+        assertThat(scenario.path("inputsIdentical").asBoolean()).isTrue();
+        assertThat(scenario.path("baseline").path("counts").path("arrived").asInt())
+                .isEqualTo(scenario.path("candidate").path("counts").path("arrived").asInt());
+        assertThat(stored.path("report").path("baseline").path("diagnostics").asText()).isEqualTo("SEQUENTIAL");
+        assertThat(stored.path("report").path("candidate").path("diagnostics").asText()).isEqualTo("PARALLEL");
+        assertThat(stored.path("runIds")).hasSize(6);
+        long id = stored.path("id").asLong();
+        assertThat(jdbc.queryForObject("select count(*) from ed_runs where comparison_id = ? and mode = 'BATCH'", Integer.class, id)).isEqualTo(6);
+
+        JsonNode again = call(manager, HttpMethod.POST, "/api/ed/comparisons",
+                Map.of("seedCount", 3, "trafficLevels", List.of(1.0)), JsonNode.class);
+        assertThat(again.path("report")).as("same seeds and config, same report").isEqualTo(stored.path("report"));
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/comparisons/" + id, null, JsonNode.class).path("report"))
+                .isEqualTo(stored.path("report"));
+    }
+
+    @Test
+    void theClinicDemoKeepsWorkingWhileAnEdRunGoes() {
+        String manager = manager();
+        long edRun = startRun(manager, 4, 1.0, "SUGGEST");
+        call(manager, HttpMethod.POST, "/api/simulation/start",
+                Map.of("scenario", "NORMAL", "seed", 5, "autoTick", false, "startClock", "08:00", "warmUp", false),
+                SimulationController.SimulationStatus.class);
+        call(manager, HttpMethod.POST, "/api/simulation/step?ticks=120", null, String.class);
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=120", null, JsonNode.class);
+
+        JsonNode state = call(manager, HttpMethod.GET, "/api/clinic/state", null, JsonNode.class);
+        assertThat(state.path("departments")).hasSize(4);
+        assertThat(jdbc.queryForObject("select count(*) from patients", Integer.class)).as("clinic patients").isPositive();
+        SimulationController.SimulationStatus clinicStatus = call(manager, HttpMethod.GET, "/api/simulation/status", null,
+                SimulationController.SimulationStatus.class);
+        assertThat(clinicStatus.simClock()).isEqualTo("10:00");
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/status", null, JsonNode.class).path("runId").asLong()).isEqualTo(edRun);
+        assertThat(jdbc.queryForObject("select count(*) from alerts where message like '%XR-%'", Integer.class))
+                .as("ED events stay out of the clinic's alerts").isZero();
+    }
+}

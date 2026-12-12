@@ -1,0 +1,711 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { ApiError } from './api'
+import { Stat as StatCard } from './common'
+import {
+  ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
+  type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
+  type ListedComparison, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+} from './edApi'
+
+export type EdSection = 'flow' | 'journey' | 'compare'
+
+const REFRESH_MS = 2000
+
+/** The ED workflow tab: live flow, patient journey and run comparison. Synthetic data only. */
+export default function EdView({ token, isManager, section, onSection, onUnauthorized, journeyLink }: {
+  token: string
+  isManager: boolean
+  section: EdSection
+  onSection: (s: EdSection) => void
+  onUnauthorized: () => void
+  /** From the URL: #ed-journey/<run>/<patient> opens that journey. */
+  journeyLink: { runId: number; patientId: string } | null
+}) {
+  const [status, setStatus] = useState<EdStatus | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const guard = useCallback(async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      setError(null)
+      return await action()
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onUnauthorized()
+      else setError(e instanceof Error ? e.message : String(e))
+      return undefined
+    }
+  }, [onUnauthorized])
+
+  const loadStatus = useCallback(() => guard(() => edApi.status(token)).then((s) => s && setStatus(s)), [guard, token])
+  useEffect(() => {
+    loadStatus()
+    const timer = setInterval(loadStatus, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [loadStatus])
+
+  const openJourney = (runId: number, patientId: string) => {
+    window.location.hash = `#ed-journey/${runId}/${patientId}`
+  }
+
+  return (
+    <>
+      <section className="card simulation ed-header" aria-label="ED run">
+        <div className="simulation-status">
+          <span className={`dot ${status?.running ? 'dot-live' : ''}`} aria-hidden />
+          {status?.runId ? (
+            <span>
+              <strong>{status.running ? 'ED run going' : `ED run ${status.status?.toLowerCase()}`}</strong>
+              {status.now && <> · {status.simDate} {status.now.clock}</>}
+              {' · '}{policyLabel(status.policy)} · {status.traffic}× traffic
+              {status.running && status.speed && <> · {status.speed}× speed</>}
+              <span className="muted small"> · seed {status.seed} · run #{status.runId}</span>
+            </span>
+          ) : <span><strong>No ED run yet.</strong></span>}
+        </div>
+        <p className="muted small synthetic">
+          Synthetic emergency-department workflow ({status?.configVersion}, config {status?.configHash}). {status?.notice} Patient
+          IDs, priority levels, routes, durations and targets are generated or configured for the demonstration.
+        </p>
+        <nav className="subtabs" aria-label="ED views">
+          {(['flow', 'journey', 'compare'] as EdSection[]).map((s) => (
+            <button key={s} className={section === s ? 'subtab active' : 'subtab'} onClick={() => onSection(s)}>
+              {s === 'flow' ? 'Live flow' : s === 'journey' ? 'Patient journey' : 'Run comparison'}
+            </button>
+          ))}
+        </nav>
+        {error && <p className="error">{error}</p>}
+      </section>
+      {section === 'flow' && <FlowView token={token} isManager={isManager} status={status} guard={guard}
+                                         reload={loadStatus} onPatient={openJourney} />}
+      {section === 'journey' && <JourneyView token={token} status={status} guard={guard} link={journeyLink} onPatient={openJourney} />}
+      {section === 'compare' && <CompareView token={token} isManager={isManager} guard={guard} />}
+    </>
+  )
+}
+
+type Guard = <T>(action: () => Promise<T>) => Promise<T | undefined>
+
+// ---------------------------------------------------------------------------------------------- flow
+
+function FlowView({ token, isManager, status, guard, reload, onPatient }: {
+  token: string; isManager: boolean; status: EdStatus | null; guard: Guard; reload: () => void
+  onPatient: (runId: number, patientId: string) => void
+}) {
+  const [flow, setFlow] = useState<Flow | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const runId = status?.runId ?? null
+
+  const load = useCallback(() => {
+    if (runId == null) return
+    guard(() => edApi.flow(token, runId)).then((f) => f && setFlow(f))
+  }, [guard, token, runId])
+  useEffect(() => {
+    load()
+    if (!status?.running) return
+    const timer = setInterval(load, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [load, status?.running])
+
+  async function act(action: () => Promise<unknown>, done?: (r: unknown) => void) {
+    setBusy(true)
+    const result = await guard(action)
+    if (result !== undefined) done?.(result)
+    setBusy(false)
+    reload()
+    load()
+  }
+
+  function applySuggestion(e: EdEvent) {
+    const reason = window.prompt('Reason for opening ' + e.resourceId + ' (it goes into the audit log):',
+      'Manager applies the advisor suggestion: ' + (e.detail ?? '').slice(0, 120))
+    if (!reason || !e.resourceId) return
+    act(() => edApi.openStation(token, e.resourceId!, reason), (r) => {
+      const outcome = r as { executed: boolean; message: string }
+      setNotice(outcome.executed ? outcome.message : 'Not executed: ' + outcome.message)
+    })
+  }
+
+  return (
+    <>
+      {isManager && <StartPanel token={token} status={status} busy={busy} act={act} />}
+      {!flow ? <p className="muted center">{runId ? 'Loading the ED flow…' : 'Start an ED run to see the flow.'}</p> : (
+        <>
+          <div className="stats-row">
+            <StatCard label="Arrived" value={flow.counts.arrived} />
+            <StatCard label="In the ED now" value={flow.counts.inProgress} />
+            <StatCard label="Completed (discharged + admitted)" value={flow.counts.completed}
+                      hint={`${flow.counts.discharged} discharged, ${flow.counts.admitted} transferred to inpatient care`} />
+            <StatCard label="Walked out (not completed)" value={flow.counts.walkedOut} tone={flow.counts.walkedOut ? 'warn' : undefined} />
+          </div>
+
+          <section className={`card bottleneck ${flow.bottleneck ? 'has' : ''}`} aria-label="Bottleneck">
+            <h2>Bottleneck now {flow.finished && <span className="muted small">(run ended)</span>}</h2>
+            {flow.bottleneck
+              ? <p><strong>{flow.bottleneck.label}</strong>: {flow.bottleneck.explanation}</p>
+              : <p className="muted">Nobody is waiting for a service right now.</p>}
+            {flow.openExceptions.length > 0 && (
+              <p className="error">Open exception{flow.openExceptions.length > 1 ? 's' : ''}: {flow.openExceptions.join(', ')}. Queue left intact; no eligible alternative.</p>
+            )}
+          </section>
+
+          <div className="columns">
+            <section className="card" aria-label="Stages">
+              <h2>Where patients are <span className="muted small">{flow.now.clock}</span></h2>
+              <table className="table">
+                <thead><tr><th>Stage</th><th className="num">Waiting</th><th className="num">In progress</th>
+                  <th className="num">Longest wait</th><th className="num">Avg wait</th></tr></thead>
+                <tbody>
+                  {flow.stages.map((s) => (
+                    <tr key={s.stage} className={s.waiting > 0 && s.stage === flow.bottleneck?.stage ? 'row-warn' : ''}
+                        title={s.mainReason ?? undefined}>
+                      <td>{s.label} <span className="muted small">· {s.area}{s.kind === 'DELAY' ? ' · no staff needed' : ''}</span>
+                        {s.mainReason && s.waiting > 0 && <div className="muted small">{s.mainReason}</div>}</td>
+                      <td className="num">{s.kind === 'DELAY' ? '—' : s.waiting}</td>
+                      <td className="num">{s.inProgress}</td>
+                      <td className="num">{minutes(s.oldestWaitMinutes)}</td>
+                      <td className="num">{minutes(s.averageWaitMinutes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+
+            <section className="card" aria-label="Resources">
+              <h2>Staff and stations</h2>
+              {flow.resources.length === 0 && <p className="muted">Resource states are shown while a run is going.</p>}
+              <ul className="resources">
+                {flow.resources.map((r) => (
+                  <li key={r.id} className={`resource state-${r.state.toLowerCase()}`}
+                      title={`${r.name}${r.qualifications.length ? ' · ' + r.qualifications.join(', ') : ''} · busy ${r.utilisationPercent}% of the run so far`}>
+                    <strong>{r.id}</strong> <span className="small">{RESOURCE_STATE[r.state]}{r.standby ? ' · standby' : ''}</span>
+                    {r.busyWith && <div className="small">{r.busyWith}</div>}
+                    <div className="muted small">{r.utilisationPercent}% busy</div>
+                  </li>
+                ))}
+              </ul>
+              {isManager && status?.running && <AvailabilityControl flow={flow} busy={busy}
+                onChange={(id, available, reason) => act(() => edApi.availability(token, id, available, reason),
+                  (r) => setNotice((r as { message: string }).message))} />}
+            </section>
+          </div>
+
+          <section className="card" aria-label="Recommendations and decisions">
+            <h2>What the system recommended or did, and why</h2>
+            {notice && <p className="notice">{notice}</p>}
+            {flow.decisions.length === 0 ? <p className="muted">No recommendations, actions or exceptions yet.</p> : (
+              <ol className="decisions">
+                {flow.decisions.map((e, i) => (
+                  <li key={`${e.minute}-${i}`} className={`decision type-${e.type.toLowerCase()}`}>
+                    <span className="feed-time">{clockOf(status, e.minute)}</span>
+                    <span className="badge">{DECISION_LABEL[e.type] ?? e.type}</span>
+                    <span className="muted small">{e.actor ?? ''}</span>
+                    <span>{e.detail}</span>
+                    {isManager && status?.running && e.type === 'SUGGESTION' && e.resourceId && (
+                      <button disabled={busy} onClick={() => applySuggestion(e)}>Apply (checks run again)</button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+
+          {runId != null && <RecentPatients token={token} runId={runId} guard={guard} live={!!status?.running} onPatient={onPatient} />}
+        </>
+      )}
+    </>
+  )
+}
+
+const RESOURCE_STATE: Record<string, string> = {
+  FREE: 'free', BUSY: 'busy', BUSY_THEN_OFF: 'busy, then off', OFF_SHIFT: 'off shift', CLOSED: 'closed',
+}
+
+const DECISION_LABEL: Record<string, string> = {
+  SUGGESTION: 'Suggestion', SUGGESTION_BLOCKED: 'Suggestion blocked', ACTION_EXECUTED: 'Action done',
+  ACTION_REJECTED: 'Action rejected', REVIEW_REQUESTED: 'For staff review', EXCEPTION: 'Exception',
+  EXCEPTION_CLEARED: 'Exception cleared', RESOURCE_GOING_OFF: 'Going off', RESOURCE_UNAVAILABLE: 'Unavailable',
+  RESOURCE_AVAILABLE: 'Available', POLICY_NOTE: 'Policy note',
+}
+
+function clockOf(status: EdStatus | null, minute: number) {
+  if (!status?.now) return `+${minute}m`
+  const start = status.now.minute
+  const [h, m] = status.now.clock.split(':').map(Number)
+  const total = ((h * 60 + m + (minute - start)) % 1440 + 1440) % 1440
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
+function StartPanel({ token, status, busy, act }: {
+  token: string; status: EdStatus | null; busy: boolean; act: (a: () => Promise<unknown>) => void
+}) {
+  const [seed, setSeed] = useState('')
+  const [traffic, setTraffic] = useState(1.4)
+  const [diagnostics, setDiagnostics] = useState<Diagnostics>('SEQUENTIAL')
+  const [advisor, setAdvisor] = useState<AdvisorMode>('SUGGEST')
+  const [speed, setSpeed] = useState(30)
+  const running = status?.running ?? false
+  return (
+    <section className="card simulation" aria-label="ED run controls">
+      <h2>ED scenario</h2>
+      {!running ? (
+        <div className="simulation-controls">
+          <label>Traffic
+            <select value={traffic} onChange={(e) => setTraffic(Number(e.target.value))}>
+              <option value={1.0}>Normal (1.0×)</option>
+              <option value={1.4}>Congested (1.4×)</option>
+              <option value={1.8}>Heavy (1.8×)</option>
+            </select>
+          </label>
+          <label>Diagnostics policy
+            <select value={diagnostics} onChange={(e) => setDiagnostics(e.target.value as Diagnostics)}>
+              {(Object.keys(POLICY_LABEL) as Diagnostics[]).map((d) => <option key={d} value={d}>{POLICY_LABEL[d]}</option>)}
+            </select>
+          </label>
+          <label>Advisor
+            <select value={advisor} onChange={(e) => setAdvisor(e.target.value as AdvisorMode)}>
+              {(Object.keys(ADVISOR_LABEL) as AdvisorMode[]).map((a) => <option key={a} value={a}>{ADVISOR_LABEL[a]}</option>)}
+            </select>
+          </label>
+          <label>Speed (sim min per real min)
+            <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+              {[10, 30, 60, 120].map((s) => <option key={s} value={s}>{s}×</option>)}
+            </select>
+          </label>
+          <label>Seed (optional)
+            <input inputMode="numeric" placeholder="random" value={seed} onChange={(e) => setSeed(e.target.value.replace(/[^0-9]/g, ''))} />
+          </label>
+          <button className="primary" disabled={busy} onClick={() => act(() => edApi.start(token,
+            { traffic, diagnostics, advisor, speed, ...(seed ? { seed: Number(seed) } : {}) }))}>Start ED run</button>
+        </div>
+      ) : (
+        <div className="ed-run-buttons">
+          <button disabled={busy} onClick={() => act(() => edApi.step(token, 30))}>+30 simulated min</button>
+          <button disabled={busy} onClick={() => act(() => edApi.step(token, 120))}>+2 h</button>
+          <label className="inline">Speed
+            <select value={status?.speed ?? 30} onChange={(e) => act(() => edApi.speed(token, Number(e.target.value)))}>
+              {[10, 30, 60, 120].map((s) => <option key={s} value={s}>{s}×</option>)}
+            </select>
+          </label>
+          <button className="danger" disabled={busy} onClick={() => act(() => edApi.stop(token))}>Stop and store the run</button>
+        </div>
+      )}
+      <p className="muted small">The day runs 08:00–24:00 simulated; arrivals stop at 20:00. A run is stored when it ends or is stopped,
+        and the same seed with the same settings replays it exactly. The clinic simulation is separate and unaffected.</p>
+    </section>
+  )
+}
+
+function AvailabilityControl({ flow, busy, onChange }: {
+  flow: Flow; busy: boolean; onChange: (id: string, available: boolean, reason: string) => void
+}) {
+  const [id, setId] = useState('')
+  const r = flow.resources.find((x) => x.id === id)
+  const off = r && (r.state === 'OFF_SHIFT' || r.state === 'CLOSED')
+  return (
+    <div className="availability">
+      <label className="inline">Change availability
+        <select value={id} onChange={(e) => setId(e.target.value)}>
+          <option value="">choose…</option>
+          {flow.resources.map((x) => <option key={x.id} value={x.id}>{x.id} ({RESOURCE_STATE[x.state]})</option>)}
+        </select>
+      </label>
+      {r && (
+        <button disabled={busy} onClick={() => {
+          const reason = window.prompt(`Reason for marking ${r.id} ${off ? 'available' : 'unavailable'}:`, off ? 'Back on shift' : 'Called away')
+          if (reason) onChange(r.id, !!off, reason)
+        }}>{off ? 'Mark available' : 'Mark unavailable'}</button>
+      )}
+    </div>
+  )
+}
+
+function RecentPatients({ token, runId, guard, live, onPatient }: {
+  token: string; runId: number; guard: Guard; live: boolean; onPatient: (runId: number, patientId: string) => void
+}) {
+  const [rows, setRows] = useState<PatientRow[]>([])
+  useEffect(() => {
+    const load = () => guard(() => edApi.patients(token, runId)).then((r) => r && setRows(r))
+    load()
+    if (!live) return
+    const timer = setInterval(load, REFRESH_MS * 2)
+    return () => clearInterval(timer)
+  }, [guard, token, runId, live])
+  const inEd = rows.filter((r) => r.outcome === 'IN_PROGRESS').sort((a, b) => (b.minutesInEd ?? 0) - (a.minutesInEd ?? 0)).slice(0, 12)
+  return (
+    <section className="card" aria-label="Patients in the ED">
+      <h2>Patients in the ED, longest first <span className="muted small">click one for the journey</span></h2>
+      {inEd.length === 0 ? <p className="muted">Nobody in the ED.</p> : (
+        <table className="table">
+          <thead><tr><th>Patient</th><th>Level</th><th>Arrived</th><th>Now</th><th className="num">Time in ED</th></tr></thead>
+          <tbody>
+            {inEd.map((p) => (
+              <tr key={p.patientId}>
+                <td><button className="link" onClick={() => onPatient(runId, p.patientId)}>{p.patientId}</button></td>
+                <td>{p.priorityLevel}</td><td>{p.arrivedAt.clock}</td><td>{p.currentStage ?? '—'}</td>
+                <td className="num">{minutes(p.minutesInEd)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- journey
+
+const OUTCOME: Record<string, string> = {
+  IN_PROGRESS: 'In the ED', DISCHARGED: 'Discharged', ADMITTED: 'Transferred to inpatient care', WALKED_OUT: 'Walked out',
+}
+const STATUS_LABEL: Record<string, string> = {
+  DONE: 'done', IN_SERVICE: 'in progress', WAITING: 'waiting', PENDING: 'blocked by gate', CANCELLED: 'cancelled',
+}
+
+function JourneyView({ token, status, guard, link, onPatient }: {
+  token: string; status: EdStatus | null; guard: Guard; link: { runId: number; patientId: string } | null
+  onPatient: (runId: number, patientId: string) => void
+}) {
+  const [runs, setRuns] = useState<RunSummary[]>([])
+  const [runId, setRunId] = useState<number | null>(link?.runId ?? status?.runId ?? null)
+  const [query, setQuery] = useState(link?.patientId ?? '')
+  const [patients, setPatients] = useState<PatientRow[]>([])
+  const [journey, setJourney] = useState<Journey | null>(null)
+  const [metrics, setMetrics] = useState<MetricsView | null>(null)
+  const patientId = link && link.runId === runId ? link.patientId : null
+  const liveRun = status?.running && status.runId === runId
+
+  useEffect(() => { guard(() => edApi.runs(token)).then((r) => r && setRuns(r)) }, [guard, token, status?.runId])
+  useEffect(() => { if (runId == null && status?.runId) setRunId(status.runId) }, [runId, status?.runId])
+  useEffect(() => { if (link) { setRunId(link.runId); setQuery(link.patientId) } }, [link])
+
+  useEffect(() => {
+    if (runId == null) return
+    const load = () => {
+      guard(() => edApi.patients(token, runId)).then((r) => r && setPatients(r))
+      guard(() => edApi.metrics(token, runId)).then((m) => m && setMetrics(m))
+      if (patientId) guard(() => edApi.journey(token, runId, patientId)).then((j) => setJourney(j ?? null))
+    }
+    load()
+    if (!liveRun) return
+    const timer = setInterval(load, REFRESH_MS * 2)
+    return () => clearInterval(timer)
+  }, [guard, token, runId, patientId, liveRun])
+
+  const q = query.trim().toUpperCase()
+  const matches = patients.filter((p) => !q || p.patientId.toUpperCase().includes(q)).slice(0, 40)
+  const runOptions = [...runs]
+  if (status?.runId && !runs.some((r) => r.id === status.runId)) {
+    runOptions.unshift({ id: status.runId, mode: 'LIVE', comparisonId: null, seed: status.seed ?? 0, traffic: status.traffic ?? 1,
+      policy: status.policy!, status: 'RUNNING', startedAt: '', stoppedAt: null, patients: 0 })
+  }
+
+  return (
+    <>
+      <section className="card simulation" aria-label="Find a patient">
+        <h2>Find a patient journey</h2>
+        <div className="simulation-controls">
+          <label>Run
+            <select value={runId ?? ''} onChange={(e) => { setRunId(Number(e.target.value)); setJourney(null) }}>
+              {runOptions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  #{r.id} · {r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed {r.seed} · {r.traffic}× · {policyLabel(r.policy)} · {r.status.toLowerCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>Synthetic patient ID
+            <input value={query} placeholder="e.g. ED-0042" onChange={(e) => setQuery(e.target.value)}
+                   onKeyDown={(e) => { if (e.key === 'Enter' && runId != null && matches[0]) onPatient(runId, matches[0].patientId) }} />
+          </label>
+        </div>
+        {runId != null && (
+          <div className="patient-chips">
+            {matches.map((p) => (
+              <button key={p.patientId} className={`chip outcome-${p.outcome.toLowerCase()} ${p.patientId === patientId ? 'active' : ''}`}
+                      onClick={() => onPatient(runId, p.patientId)} title={`${OUTCOME[p.outcome]} · level ${p.priorityLevel}`}>
+                {p.patientId}
+              </button>
+            ))}
+            {patients.length > matches.length && <span className="muted small">{patients.length - matches.length} more; type to filter</span>}
+          </div>
+        )}
+      </section>
+
+      {journey && patientId ? <JourneyDetail journey={journey} /> : <p className="muted center">Pick a patient to see their journey.</p>}
+      {metrics && <RunMetricsPanel metrics={metrics} />}
+    </>
+  )
+}
+
+function JourneyDetail({ journey: j }: { journey: Journey }) {
+  const start = j.arrivedAt.minute
+  const end = j.departedAt?.minute ?? start + j.minutesInEdSoFar
+  const span = Math.max(1, end - start)
+  const pct = (m: number) => `${((m - start) / span) * 100}%`
+  return (
+    <>
+      <section className="card" aria-label="Journey summary">
+        <h2>{j.patientId} <span className={`badge outcome-${j.outcome.toLowerCase()}`}>{OUTCOME[j.outcome]}</span>
+          <span className="muted small"> · synthetic priority level {j.priorityLevel} · route: {j.pathwayLabel}</span></h2>
+        <div className="stats-row">
+          <StatCard label={j.lengthOfStayMinutes != null ? 'Total time in the ED' : j.outcome === 'WALKED_OUT' ? 'Time before walking out' : 'Time in the ED so far'}
+                    value={minutes(j.lengthOfStayMinutes ?? j.minutesInEdSoFar)} />
+          <StatCard label="Arrival to triage" value={minutes(j.arrivalToTriageMinutes)} />
+          <StatCard label="Arrival to first clinician" value={minutes(j.arrivalToFirstClinicianMinutes)} />
+          <StatCard label="Waiting for staff or rooms" value={minutes(j.totalWaitMinutes)} tone={j.totalWaitMinutes > 60 ? 'warn' : undefined} />
+          <StatCard label="Being served" value={minutes(j.totalServiceMinutes)} />
+          <StatCard label="Results / bed" value={minutes(j.totalResultOrBedMinutes)} />
+        </div>
+        <p className="muted small">Arrived {j.arrivedAt.clock}{j.departedAt ? `, left ${j.departedAt.clock}` : ''}.
+          {j.currentStage && <> Now: {j.currentStage}.</>} {j.note}</p>
+
+        <div className="timeline" aria-label="Timeline">
+          {j.stages.filter((s) => s.readyAt).map((s) => {
+            const ready = s.readyAt!.minute
+            const startAt = s.startedAt?.minute ?? end
+            const endAt = s.endedAt?.minute ?? end
+            return (
+              <div key={s.stage} className="timeline-row" title={`${s.label}: ${STATUS_LABEL[s.status]}`}>
+                <span className="timeline-label small">{s.label}</span>
+                <span className="timeline-track">
+                  {startAt > ready && s.kind === 'SERVICE' && (
+                    <span className="seg wait" style={{ left: pct(ready), width: `calc(${pct(startAt)} - ${pct(ready)})` }} />
+                  )}
+                  {s.startedAt && (
+                    <span className={`seg ${s.kind === 'DELAY' ? 'delay' : 'service'}`}
+                          style={{ left: pct(startAt), width: `max(2px, calc(${pct(endAt)} - ${pct(startAt)}))` }} />
+                  )}
+                </span>
+              </div>
+            )
+          })}
+          <div className="timeline-legend small muted">
+            <span><i className="seg wait" /> waiting for staff/room</span>
+            <span><i className="seg service" /> being served</span>
+            <span><i className="seg delay" /> waiting for results or a bed</span>
+            <span>{j.arrivedAt.clock} → {j.departedAt?.clock ?? 'now'}</span>
+          </div>
+        </div>
+      </section>
+
+      <div className="columns">
+        <section className="card" aria-label="Time per area">
+          <h2>Time per area</h2>
+          <table className="table">
+            <thead><tr><th>Area</th><th className="num">Waiting</th><th className="num">Served</th><th className="num">Results / bed</th><th className="num">Total</th></tr></thead>
+            <tbody>
+              {j.byArea.map((a) => (
+                <tr key={a.area}><td>{a.area}</td><td className="num">{minutes(a.waitMinutes)}</td><td className="num">{minutes(a.serviceMinutes)}</td>
+                  <td className="num">{minutes(a.resultOrBedMinutes)}</td>
+                  <td className="num"><strong>{minutes(a.waitMinutes + a.serviceMinutes + a.resultOrBedMinutes)}</strong></td></tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <section className="card" aria-label="Next step">
+          <h2>Next step</h2>
+          <p className={j.next.known ? '' : 'uncertain'}>{j.next.known ? '' : 'Not known yet. '}{j.next.note}</p>
+          {j.next.stages.length > 0 && <ul className="small">{j.next.stages.map((s) => <li key={s}>{s}</li>)}</ul>}
+        </section>
+      </div>
+
+      <section className="card" aria-label="Stages">
+        <h2>Every stage</h2>
+        <table className="table journey">
+          <thead><tr><th>Stage</th><th>Status</th><th>Queued</th><th>Started</th><th>Ended</th><th className="num">Wait</th>
+            <th className="num">Duration</th><th>Who / where</th><th>Why it waited</th></tr></thead>
+          <tbody>
+            {j.stages.map((s) => (
+              <tr key={s.stage} className={s.status === 'WAITING' ? 'row-warn' : s.status === 'PENDING' || s.status === 'CANCELLED' ? 'row-muted' : ''}>
+                <td>{s.label}<div className="muted small">{s.area}</div></td>
+                <td>{STATUS_LABEL[s.status]}{s.status === 'PENDING' && s.prerequisites.length > 0 &&
+                  <div className="muted small">after {s.prerequisites.join(', ')}</div>}</td>
+                <td>{s.readyAt?.clock ?? '—'}</td><td>{s.startedAt?.clock ?? '—'}</td><td>{s.endedAt?.clock ?? '—'}</td>
+                <td className="num">{s.kind === 'DELAY' ? '—' : minutes(s.waitMinutes)}</td>
+                <td className="num">{minutes(s.serviceMinutes)}</td>
+                <td className="small">{[s.staffId, s.stationId].filter(Boolean).join(' · ') || (s.kind === 'DELAY' ? 'no staff' : '—')}</td>
+                <td className="small">{s.delayReason ?? ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {j.events.length > 0 && (
+          <ul className="small journey-events">{j.events.map((e, i) => <li key={i}><strong>{e.type.replace(/_/g, ' ').toLowerCase()}</strong> · {e.detail}</li>)}</ul>
+        )}
+      </section>
+    </>
+  )
+}
+
+function RunMetricsPanel({ metrics: m }: { metrics: MetricsView }) {
+  const rows: [string, (x: MetricsView['all']) => ReactNode][] = [
+    ['Arrival to triage', (x) => stat(x.arrivalToTriage)],
+    ['Arrival to first clinician', (x) => stat(x.arrivalToFirstClinician)],
+    ['Length of stay, completed visits', (x) => stat(x.lengthOfStay)],
+    ['Completed / walked out / still in the ED', (x) => `${x.counts.completed} / ${x.counts.walkedOut} / ${x.counts.inProgress} of ${x.counts.arrived}`],
+  ]
+  return (
+    <section className="card" aria-label="Run metrics">
+      <h2>This run, in simulated minutes <span className="muted small">at {m.at.clock}{m.live ? ' (live)' : ''}</span></h2>
+      <table className="table">
+        <thead><tr><th /><th>All patients</th>{Object.keys(m.slices).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+        <tbody>
+          {rows.map(([label, f]) => (
+            <tr key={label}><td>{label}</td><td>{f(m.all)}</td>{Object.values(m.slices).map((s, i) => <td key={i} className="small">{f(s)}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      <h2 className="spaced">Wait and service per stage</h2>
+      <table className="table">
+        <thead><tr><th>Stage</th><th>Wait</th><th>Service</th><th className="num">Still waiting</th></tr></thead>
+        <tbody>{m.all.stages.map((s) => (
+          <tr key={s.stage}><td>{s.label}</td><td className="small">{stat(s.waitMinutes)}</td><td className="small">{stat(s.serviceMinutes)}</td>
+            <td className="num">{s.stillWaiting}</td></tr>))}</tbody>
+      </table>
+      <p className="muted small">Walkouts: {m.all.walkoutRate}. Synthetic targets (not clinical): {m.all.targets.map((t) =>
+        `${t.name} > ${t.syntheticMinutes} min: ${t.violations} of ${t.denominator}`).join('; ')}. A median needs 5 values and a p90 20.</p>
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- comparison
+
+function CompareView({ token, isManager, guard }: { token: string; isManager: boolean; guard: Guard }) {
+  const [seedCount, setSeedCount] = useState(10)
+  const [firstSeed, setFirstSeed] = useState(1)
+  const [levels, setLevels] = useState<number[]>([1.0, 1.4])
+  const [baseline, setBaseline] = useState<{ d: Diagnostics; a: AdvisorMode }>({ d: 'SEQUENTIAL', a: 'OFF' })
+  const [candidate, setCandidate] = useState<{ d: Diagnostics; a: AdvisorMode }>({ d: 'PARALLEL', a: 'OFF' })
+  const [result, setResult] = useState<StoredComparison | null>(null)
+  const [past, setPast] = useState<ListedComparison[]>([])
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => { guard(() => edApi.comparisons(token)).then((r) => r && setPast(r)) }, [guard, token, result?.id])
+
+  async function run() {
+    setBusy(true)
+    const r = await guard(() => edApi.compare(token, { seedCount, firstSeed, trafficLevels: levels,
+      baselineDiagnostics: baseline.d, baselineAdvisor: baseline.a, candidateDiagnostics: candidate.d, candidateAdvisor: candidate.a }))
+    if (r) setResult(r)
+    setBusy(false)
+  }
+
+  const toggle = (l: number) => setLevels(levels.includes(l) ? levels.filter((x) => x !== l) : [...levels, l].sort())
+  const policyPicker = (value: { d: Diagnostics; a: AdvisorMode }, set: (v: { d: Diagnostics; a: AdvisorMode }) => void) => (
+    <>
+      <select value={value.d} onChange={(e) => set({ ...value, d: e.target.value as Diagnostics })}>
+        {(Object.keys(POLICY_LABEL) as Diagnostics[]).map((d) => <option key={d} value={d}>{POLICY_LABEL[d]}</option>)}
+      </select>
+      <select value={value.a} onChange={(e) => set({ ...value, a: e.target.value as AdvisorMode })}>
+        {(Object.keys(ADVISOR_LABEL) as AdvisorMode[]).map((a) => <option key={a} value={a}>{ADVISOR_LABEL[a]}</option>)}
+      </select>
+    </>
+  )
+
+  return (
+    <>
+      <section className="card simulation" aria-label="Comparison setup">
+        <h2>Paired comparison of two operational policies</h2>
+        <p className="small">Both policies run on <strong>identical synthetic inputs</strong> (same patients, arrival times, priority levels,
+          routes and durations, generated once per seed). Only the policy differs. Deterministic: no AI model or network is used.</p>
+        {isManager ? (
+          <div className="simulation-controls">
+            <label>Baseline policy{policyPicker(baseline, setBaseline)}</label>
+            <label>Changed policy{policyPicker(candidate, setCandidate)}</label>
+            <label>Seeds
+              <input type="number" min={1} max={30} value={seedCount} onChange={(e) => setSeedCount(Number(e.target.value))} />
+            </label>
+            <label>First seed
+              <input type="number" min={1} value={firstSeed} onChange={(e) => setFirstSeed(Number(e.target.value))} />
+            </label>
+            <fieldset className="levels"><legend className="small muted">Traffic</legend>
+              {[1.0, 1.4, 1.8].map((l) => (
+                <label key={l} className="inline"><input type="checkbox" checked={levels.includes(l)} onChange={() => toggle(l)} />
+                  {l === 1 ? 'Normal 1.0×' : l === 1.4 ? 'Congested 1.4×' : 'Heavy 1.8×'}</label>
+              ))}
+            </fieldset>
+            <button className="primary" disabled={busy || levels.length === 0} onClick={run}>{busy ? 'Running…' : 'Run comparison'}</button>
+          </div>
+        ) : <p className="muted small">Only the clinic manager can run comparisons; earlier ones are listed below.</p>}
+        {past.length > 0 && (
+          <p className="small">Earlier: {past.slice(0, 10).map((c) => (
+            <button key={c.id} className="link" onClick={() => guard(() => edApi.comparison(token, c.id)).then((r) => r && setResult(r))}>
+              #{c.id}
+            </button>)).reduce<ReactNode[]>((acc, el, i) => i ? [...acc, ' · ', el] : [el], [])}</p>
+        )}
+      </section>
+      {result && <ComparisonResult stored={result} />}
+    </>
+  )
+}
+
+function ComparisonResult({ stored }: { stored: StoredComparison }) {
+  const r: ComparisonReport = stored.report
+  return (
+    <>
+      <section className="card" aria-label="Comparison summary">
+        <h2>Comparison #{stored.id}: {policyLabel(r.baseline)} <span className="muted">vs</span> {policyLabel(r.candidate)}</h2>
+        <p className="small muted">Seeds {r.seeds.join(', ')} · config {r.configVersion} ({r.configHash}) ·
+          {stored.runsStored ? ` ${stored.runIds.length} runs stored (#${stored.runIds[0]}–#${stored.runIds[stored.runIds.length - 1]}); every patient journey can be opened in Patient journey.` : ' runs not stored (database size guard).'}</p>
+        {r.worseSubgroups.length > 0 ? (
+          <div className="worse"><strong>Got worse under the changed policy:</strong>
+            <ul className="small">{r.worseSubgroups.map((w) => <li key={w}>{w}</li>)}</ul></div>
+        ) : <p className="small">No subgroup's median got worse.</p>}
+      </section>
+      {r.scenarios.map((s) => (
+        <section key={s.traffic} className="card" aria-label={`${s.label} traffic`}>
+          <h2>{s.label} traffic ({s.traffic}×) <span className="muted small">{s.arrivalsPerRunMin}–{s.arrivalsPerRunMax} arrivals per run ·
+            inputs identical in both arms: {s.inputsIdentical ? 'yes' : 'NO'}</span></h2>
+          <table className="table">
+            <thead><tr><th /><th>Baseline</th><th>Changed</th></tr></thead>
+            <tbody>
+              <tr><td>Runs</td><td>{s.baseline.runs}</td><td>{s.candidate.runs}</td></tr>
+              <tr><td>Arrivals</td><td>{s.baseline.counts.arrived}</td><td>{s.candidate.counts.arrived}</td></tr>
+              <tr><td>Completed visits (throughput)</td><td>{s.baseline.counts.completed} ({s.baseline.completedPerRun} per run)</td>
+                <td>{s.candidate.counts.completed} ({s.candidate.completedPerRun} per run)</td></tr>
+              <tr><td>Walkouts (not completed)</td><td>{s.baseline.walkoutRate}</td><td>{s.candidate.walkoutRate}</td></tr>
+              <tr><td>Still in the ED at the horizon</td><td>{s.baseline.counts.inProgress}</td><td>{s.candidate.counts.inProgress}</td></tr>
+              <tr><td>Operational actions executed</td><td>{s.baseline.actionsExecuted}</td><td>{s.candidate.actionsExecuted}</td></tr>
+              {s.baseline.targets.map((t, i) => (
+                <tr key={t.name}><td>Synthetic target: {t.name} &gt; {t.syntheticMinutes} min</td>
+                  <td>{t.violations} of {t.denominator}</td><td>{s.candidate.targets[i]?.violations} of {s.candidate.targets[i]?.denominator}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <h2 className="spaced">Medians and p90, by route and priority level <span className="muted small">minutes; — = too few values</span></h2>
+          <table className="table">
+            <thead><tr><th>Measure</th><th>Patients</th><th>Baseline</th><th>Changed</th><th className="num">Δ median</th><th>Verdict</th></tr></thead>
+            <tbody>
+              {s.slices.map((x) => (
+                <tr key={x.metric + x.slice} className={x.verdict === 'worse' ? 'row-warn' : ''}>
+                  <td className="small">{x.metric}</td><td className="small">{x.slice}</td>
+                  <td className="small">{stat(x.baseline)}</td><td className="small">{stat(x.candidate)}</td>
+                  <td className="num">{x.medianDelta == null ? '—' : `${x.medianDelta > 0 ? '+' : ''}${x.medianDelta.toFixed(1)}`}</td>
+                  <td className={`verdict verdict-${x.verdict.replace(' ', '-')}`}>{x.verdict}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h2 className="spaced">Paired: the same patient under both policies</h2>
+          <table className="table">
+            <thead><tr><th>Measure</th><th>Patients</th><th className="num">Paired n</th><th className="num">Median change</th>
+              <th className="num">Better</th><th className="num">Worse</th><th className="num">Same</th></tr></thead>
+            <tbody>
+              {s.paired.map((p) => (
+                <tr key={p.metric + p.slice}>
+                  <td className="small">{p.metric}</td><td className="small">{p.slice}</td><td className="num">{p.pairedPatients}</td>
+                  <td className="num">{p.medianDifference == null ? '—' : `${p.medianDifference > 0 ? '+' : ''}${p.medianDifference}`}</td>
+                  <td className="num">{p.improved}</td><td className="num">{p.worsened}</td><td className="num">{p.unchanged}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ))}
+      <section className="card sources">
+        <h2>Limitations</h2>
+        <ul className="small">{r.limitations.map((l) => <li key={l}>{l}</li>)}</ul>
+      </section>
+    </>
+  )
+}

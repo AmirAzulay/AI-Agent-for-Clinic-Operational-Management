@@ -15,9 +15,11 @@ import org.springframework.stereotype.Component;
 public class McpClinicTools {
 
     private final ClinicToolService tools;
+    private final EdToolService edTools;
 
-    public McpClinicTools(ClinicToolService tools) {
+    public McpClinicTools(ClinicToolService tools, EdToolService edTools) {
         this.tools = tools;
+        this.edTools = edTools;
     }
 
     @McpTool(name = "get_clinic_state", description = """
@@ -84,6 +86,36 @@ public class McpClinicTools {
             staff should watch next. Call it once, at the end. 20–4000 characters.""")
     public ToolResult writeSummary(@McpToolParam(description = "The summary") String text) {
         return tools.writeSummary(text);
+    }
+
+    // ---------------------------------------------------------------- ED workflow (synthetic)
+
+    @McpTool(name = "get_ed_state", description = """
+            The live synthetic emergency-department (ED) run: patients waiting and in progress per \
+            stage with their waits, every person and station (free, busy, off shift, closed), the \
+            current bottleneck with its reason, open exceptions, and recent decisions. Priority levels \
+            and routes are synthetic inputs: you never set them.""")
+    public EdToolService.EdStateView getEdState() {
+        return edTools.getEdState();
+    }
+
+    @McpTool(name = "open_ed_station", description = """
+            Open a STANDBY station in the ED (the standby X-ray room, XR-2) to add diagnostic capacity. \
+            The backend allows it only while the run is going, the station is standby and closed, the \
+            waiting queue for its stage is at the synthetic trigger, and more qualified staff are on \
+            shift than stations open. A refused request changes nothing and is recorded for staff review.""")
+    public ToolResult openEdStation(
+            @McpToolParam(description = "Station id from get_ed_state, e.g. XR-2") String stationId,
+            @McpToolParam(description = "Why, citing the queue and staff you saw (at least 10 characters)") String reason) {
+        return edTools.openEdStation(stationId, reason);
+    }
+
+    @McpTool(name = "suggest_ed_action", description = """
+            Record an operational suggestion for ED staff when no tool can do it (for example calling in \
+            more staff). It changes nothing. Never suggest clinical decisions: urgency, tests, treatment \
+            or skipping a workflow step. 10–1000 characters.""")
+    public ToolResult suggestEdAction(@McpToolParam(description = "The suggestion and why") String suggestion) {
+        return edTools.suggestEdAction(suggestion);
     }
 
     private static <E extends Enum<E>> E parse(Class<E> type, String value) {
