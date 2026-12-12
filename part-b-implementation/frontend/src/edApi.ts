@@ -142,17 +142,23 @@ export const edApi = {
 }
 
 export const POLICY_LABEL: Record<Diagnostics, string> = {
-  SEQUENTIAL: 'Sequential diagnostics (lab, then imaging)',
-  PARALLEL: 'Parallel diagnostics (where the workflow allows)',
-  SMART: 'Smart order (parallel, best free station first)',
+  SEQUENTIAL: 'Tests one at a time (lab, then X-ray)',
+  PARALLEL: 'Tests at the same time (whichever frees first)',
+  SMART: 'Smarter test order (the free test that finishes soonest)',
 }
 export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
-  OFF: 'Advisor off',
-  SUGGEST: 'Advisor suggests',
-  AUTO: 'Advisor acts (after checks)',
+  OFF: 'No suggestions',
+  SUGGEST: 'Rule suggests opening the 2nd X-ray room',
+  AUTO: 'Rule opens the 2nd X-ray room itself',
 }
 
-const TRAFFIC_WORD: Record<string, string> = { '1': 'normal', '1.4': 'congested', '1.8': 'heavy' }
+/** The two days of a comparison, in plain words. */
+export const RUN_A_NAME = "Today's process"
+export const RUN_B_NAME = 'Smarter test order'
+export const RUN_A_ABOUT = 'the ED as it works today: a patient does the lab test, then the X-ray; nobody steps in.'
+export const RUN_B_ABOUT = 'the same patients, but each one goes to whichever test is free first; the manager and the AI assistant can act here.'
+
+const TRAFFIC_WORD: Record<string, string> = { '1': 'normal day', '1.4': 'busy day', '1.8': 'very busy day' }
 
 /**
  * A run's name from what it is: its role in a mirrored day (Regular day / Smart ED), else its policy;
@@ -163,15 +169,15 @@ export function runName(r: { mode?: string; comparisonId?: number | null; seed: 
   policy: Policy | null; mirrorOf?: number | null; mirrorRunId?: number | null; agentUsed?: boolean } | null): string {
   if (!r) return ''
   const p = r.policy
-  const short = p ? ({ SEQUENTIAL: 'Sequential', PARALLEL: 'Parallel', SMART: 'Smart order' }[p.diagnostics]
-    + (p.advisor === 'OFF' ? '' : p.advisor === 'AUTO' ? ' + auto advisor' : ' + advisor suggests')) : 'Run'
-  let base = r.mirrorRunId ? 'Regular day' : r.mirrorOf ? 'Smart ED' : short
+  const short = p ? ({ SEQUENTIAL: 'Tests one at a time', PARALLEL: 'Tests at the same time', SMART: 'Smarter test order' }[p.diagnostics]
+    + (p.advisor === 'OFF' ? '' : p.advisor === 'AUTO' ? ' + automatic rule' : ' + suggestions')) : 'Run'
+  let base = r.mirrorRunId ? RUN_A_NAME : r.mirrorOf ? RUN_B_NAME : short
   if (r.mirrorRunId && p && (p.diagnostics !== 'SEQUENTIAL' || p.advisor !== 'OFF')) base += ` (${short})`
   if (r.mirrorOf && p && (p.diagnostics !== 'SMART' || p.advisor !== 'OFF')) base += ` (${short})`
-  if (r.agentUsed) base += ' + AI agent'
+  if (r.agentUsed) base += ' + AI assistant'
   const traffic = r.traffic == null ? '' : ` · ${TRAFFIC_WORD[String(r.traffic)] ?? `${r.traffic}×`}`
-  const prefix = r.mode === 'BATCH' && r.comparisonId ? `Comparison ${r.comparisonId} · ` : ''
-  return `${prefix}${base}${traffic} · seed ${r.seed}`
+  const prefix = r.mode === 'BATCH' && r.comparisonId ? `Test run (comparison ${r.comparisonId}) · ` : ''
+  return `${prefix}${base}${traffic} · day #${r.seed}`
 }
 
 /** For run pickers: the name, then the id and status so repeats can be told apart. */
@@ -181,7 +187,7 @@ export function runOption(r: RunSummary) {
 }
 
 export function policyLabel(p: Policy | null) {
-  const d = p?.diagnostics === 'SMART' ? 'Smart order' : p?.diagnostics === 'PARALLEL' ? 'Parallel diagnostics' : 'Sequential diagnostics'
+  const d = p?.diagnostics === 'SMART' ? 'Smarter test order' : p?.diagnostics === 'PARALLEL' ? 'Tests at the same time' : 'Tests one at a time'
   return p ? `${d} · ${ADVISOR_LABEL[p.advisor]}` : ''
 }
 

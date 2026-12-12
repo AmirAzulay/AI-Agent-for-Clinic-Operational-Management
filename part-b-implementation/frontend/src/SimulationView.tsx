@@ -18,10 +18,10 @@ export function SimulationPill({ status, onClick }: { status: SimulationStatus |
       <span className={`dot ${running ? 'dot-live' : ''}`} aria-hidden />
       {status?.runId ? (
         <span>
-          {running ? `Day ${status.simDay}, ${status.simClock}` : 'Simulation stopped'}
+          {running ? `Clinic simulation: day ${status.simDay}, ${status.simClock}` : 'Clinic simulation stopped'}
           {running && <> · {scenarioLabel(status.scenario)} · {formatX(status.speed)} speed · {formatX(status.trafficMultiplier)} traffic</>}
         </span>
-      ) : <span>No simulation</span>}
+      ) : <span>No clinic simulation</span>}
       {status?.massCasualty && <span className="badge severity-critical">Mass-casualty event</span>}
     </button>
   )

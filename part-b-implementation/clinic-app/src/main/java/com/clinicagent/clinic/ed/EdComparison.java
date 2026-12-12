@@ -153,7 +153,7 @@ public final class EdComparison {
     }
 
     static String label(double traffic) {
-        return traffic <= 1.1 ? "Normal" : traffic < 1.3 ? "Busy" : "Congested";
+        return traffic <= 1.1 ? "Normal" : traffic < 1.3 ? "Busy" : traffic < 1.6 ? "Congested" : "Heavy";
     }
 
     private static boolean sameArrivals(RunRecords a, RunRecords b) {

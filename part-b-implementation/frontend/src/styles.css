@@ -410,3 +410,29 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .agent-panel.agent-on { border-left: 4px solid #2f7d4f; }
 .agent-panel h2 { display: flex; gap: 8px; align-items: center; }
 .run-switch { margin: 0 0 12px; }
+
+/* Readability pass */
+.verdict { font-size: 1.05em; margin: 4px 0 10px; }
+.tile-values { font-size: 1.05em; }
+details.more { margin-top: 8px; }
+details.more > summary { cursor: pointer; color: var(--muted); font-size: 0.9em; }
+.inline-details { display: inline-block; margin: 0 0 0 8px; }
+.inline-details[open] { display: block; }
+.agent-line { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 0.92em; }
+.agent-line.agent-on { color: var(--normal); }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.chip-role { width: 130px; color: var(--muted); font-size: 0.85em; }
+.chip { padding: 3px 8px; border-radius: 12px; border: 1px solid var(--border); font-size: 0.85em; background: var(--bg); }
+.chip-state { color: var(--muted); }
+.chip.state-free { border-color: var(--normal); }
+.chip.state-busy, .chip.state-busy_then_off { background: var(--overloaded-bg); border-color: transparent; }
+.chip.state-off_shift, .chip.state-closed { color: var(--idle); border-style: dashed; }
+button.link { background: none; border: none; padding: 0; color: var(--accent, #2563eb); cursor: pointer; font-size: 0.9em; }
+details.more-card > summary { cursor: pointer; list-style: none; }
+details.more-card > summary h2 { display: inline; }
+details.more-card > summary::before { content: '▸ '; color: var(--muted); }
+details.more-card[open] > summary::before { content: '▾ '; }
+.journey-filters select { min-width: 320px; }
+.past-list, .headline-list { margin: 6px 0; padding-left: 18px; }
+.headline-list li { margin: 4px 0; }
+section.plain { margin: 10px 0; }

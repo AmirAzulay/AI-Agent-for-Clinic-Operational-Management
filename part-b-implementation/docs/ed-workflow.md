@@ -114,14 +114,14 @@ The built-in advisor is deterministic (no LLM). Each congestion episode at X-ray
 suggestion, or one record that opening is blocked and why. It is the "no AI" baseline: a fixed rule the
 AI agent has to beat to be worth paying for.
 
-### Mirrored day: run A (regular day) vs run B (Smart ED)
+### Mirrored day: "Today's process" (run A) vs "Smarter test order" (run B)
 
 One start can play two runs of the same day. Run B gets the same seed, traffic and configuration as run A,
 so it has **exactly the same synthetic patients** (same arrivals, levels, routes, durations and patience).
 Both runs advance together, minute by minute, and both are stored when the day ends or is stopped.
 `ed_runs.mirror_of` links B to A; deleting A deletes B.
 
-| | Run A, "Regular day" | Run B, "Smart ED" |
+| | Run A, "Today's process" | Run B, "Smarter test order" (+ "AI assistant" if it was on) |
 |---|---|---|
 | Default settings | Sequential diagnostics, advisor off | Smart order, advisor off |
 | Manager and agent actions (open a station, route, suggest) | never: nobody intervenes | yes: every action goes to run B |
@@ -130,10 +130,15 @@ Both runs advance together, minute by minute, and both are stored when the day e
 
 Any difference between A and B therefore comes from B's policy and from the actions taken in B.
 
-The Live flow tab shows both dashboards side by side under an improvement bar (B − A, green when B is
-better). It covers completed patients, walkouts, patients still in the ED, average time in the ED, waiting,
-time to first clinician, staff hours on duty, the busy share of those hours, and staff hours per completed
-patient. "Two runs side by side" has the full detail:
+The Live flow tab opens with a one-line verdict in plain words (for example "Mixed so far: 2 more patients
+completed; but average wait per patient 8 min longer") and four numbers: patients completed, walked out,
+average wait per patient, wait to see a doctor. Each shows A → B and "better" or "worse". More numbers
+(time in the ED, staff hours on duty, busy share, staff hours per completed patient) are behind "More
+numbers". Below it, a switch shows one day at a time or both side by side. Each day's panel shows, in
+order: the main problem now in one sentence, only the stages where someone is waiting or being seen,
+staff as compact chips (free / busy / off shift), the latest actions, and the five patients in the ED
+longest; everything else is behind "Show all" or "details". "Two runs side by side" starts with the
+same verdict, and the playing days are already chosen; the rest is folded:
 - totals;
 - patients completed by 12:00, 16:00, 20:00 and 24:00;
 - staff and rooms used per role: hours on duty, hours busy with patients, busy share, hours each room was open;
@@ -141,6 +146,12 @@ patient. "Two runs side by side" has the full detail:
 - every action taken in each run.
 
 Start one from the API with `mirrorDiagnostics` / `mirrorAdvisor` on `POST /api/ed/runs`.
+
+**Wording on screen.** The pages use plain words instead of engine terms: "day #10" for seed 10,
+"normal / busy / very busy day" for traffic 1.0× / 1.4× / 1.8×, "tests one at a time / at the same time /
+smarter test order" for the SEQUENTIAL / PARALLEL / SMART policies, "suggestions" for the rule-based
+advisor, "today's way / new way" for baseline / candidate, "typical" and "slowest 10%" for median and p90.
+Comparison test runs are grouped apart from the days you played in every run picker.
 
 ### The AI agent loop (Claude API; off unless you decide to pay for it)
 
