@@ -1,0 +1,51 @@
+# Tiny synthetic ED for hand-calculated tests: one person per role, one exam bay, one X-ray room.
+version: fixture-1
+notice: Test fixture. Synthetic.
+clock: { start: "08:00", arrivalMinutes: 60, horizonMinutes: 240 }
+arrivals: { basePerHour: 1.0, hourlyProfile: [1.0] }
+levels:
+  - { level: 1, share: 0.2, diagnosticsShare: 1.0, admitShare: 0.0, patienceMinutes: null }
+  - { level: 2, share: 0.2, diagnosticsShare: 1.0, admitShare: 0.0, patienceMinutes: null }
+  - { level: 3, share: 0.2, diagnosticsShare: 0.0, admitShare: 0.0, patienceMinutes: null }
+  - { level: 4, share: 0.2, diagnosticsShare: 0.0, admitShare: 0.0, patienceMinutes: { min: 10, max: 10 } }
+  - { level: 5, share: 0.2, diagnosticsShare: 0.0, admitShare: 0.0, patienceMinutes: { min: 10, max: 10 } }
+staff:
+  - { id: CLK, name: Clerk, qualifications: [REGISTRATION] }
+  - { id: RN,  name: Nurse, qualifications: [TRIAGE, NURSING] }
+  - { id: MD,  name: Physician, qualifications: [PHYSICIAN] }
+  - { id: RAD, name: Radiographer, qualifications: [RADIOGRAPHY] }
+stations:
+  - { id: BAY, name: Exam bay, type: EXAM_BAY }
+  - { id: XR,  name: X-ray room, type: XRAY_ROOM }
+stages:
+  REGISTRATION:     { label: Registration, area: Reception, kind: SERVICE, qualification: REGISTRATION, minutes: { min: 1, max: 1 } }
+  TRIAGE:           { label: Triage, area: Triage, kind: SERVICE, qualification: TRIAGE, minutes: { min: 1, max: 1 }, milestone: TRIAGE }
+  FIRST_ASSESSMENT: { label: First assessment, area: Exam area, kind: SERVICE, qualification: PHYSICIAN, stationType: EXAM_BAY, minutes: { min: 1, max: 1 }, milestone: FIRST_CLINICIAN }
+  LAB_DRAW:         { label: Lab sample, area: Laboratory, kind: SERVICE, qualification: NURSING, minutes: { min: 1, max: 1 } }
+  LAB_RESULT:       { label: Lab result, area: Laboratory, kind: DELAY, minutes: { min: 1, max: 1 } }
+  IMAGING:          { label: X-ray, area: Imaging, kind: SERVICE, qualification: RADIOGRAPHY, stationType: XRAY_ROOM, minutes: { min: 1, max: 1 } }
+  REASSESSMENT:     { label: Reassessment, area: Exam area, kind: SERVICE, qualification: PHYSICIAN, stationType: EXAM_BAY, minutes: { min: 1, max: 1 } }
+  DISCHARGE:        { label: Discharge, area: Exam area, kind: SERVICE, qualification: NURSING, minutes: { min: 1, max: 1 } }
+pathways:
+  NO_DIAGNOSTICS:
+    label: Assessment only
+    steps:
+      - { stage: REGISTRATION,     revealAt: ARRIVAL }
+      - { stage: TRIAGE,           revealAt: ARRIVAL, after: [REGISTRATION] }
+      - { stage: FIRST_ASSESSMENT, revealAt: ARRIVAL, after: [TRIAGE] }
+      - { stage: DISCHARGE,        revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT] }
+  WITH_DIAGNOSTICS:
+    label: With diagnostics
+    steps:
+      - { stage: REGISTRATION,     revealAt: ARRIVAL }
+      - { stage: TRIAGE,           revealAt: ARRIVAL, after: [REGISTRATION] }
+      - { stage: FIRST_ASSESSMENT, revealAt: ARRIVAL, after: [TRIAGE] }
+      - { stage: LAB_DRAW,         revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT], group: DIAGNOSTICS, branch: 1 }
+      - { stage: LAB_RESULT,       revealAt: FIRST_ASSESSMENT, after: [LAB_DRAW], group: DIAGNOSTICS, branch: 1 }
+      - { stage: IMAGING,          revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT], group: DIAGNOSTICS, branch: 2 }
+      - { stage: REASSESSMENT,     revealAt: FIRST_ASSESSMENT, after: [LAB_RESULT, IMAGING] }
+      - { stage: DISCHARGE,        revealAt: REASSESSMENT, after: [REASSESSMENT], when: DISCHARGE }
+parallelGroups:
+  DIAGNOSTICS: { label: Lab and imaging, parallelAllowed: true }
+targets:
+  - { name: Arrival to triage, from: ARRIVAL, to: TRIAGE, minutes: 6 }

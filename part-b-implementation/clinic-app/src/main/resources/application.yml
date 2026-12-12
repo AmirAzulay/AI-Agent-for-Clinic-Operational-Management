@@ -15,6 +15,18 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  ai:
+    mcp:
+      server:
+        # The clinic tools for the AI agent, at POST /mcp (Streamable HTTP). Locked behind
+        # agent.service-token (AgentServiceSecurity); without a token nobody can call them.
+        name: clinic
+        version: 1.0.0
+        type: SYNC
+        protocol: STREAMABLE
+        instructions: >-
+          Tools to observe and manage a simulated clinic. Every action is validated by the backend
+          and must include a reason; a rejected call returns why.
 
 server:
   port: 8080
@@ -29,6 +41,18 @@ management:
       # Details (database size, limits) only for logged-in staff; anonymous callers see UP or DOWN.
       show-details: when-authorized
 
+agent:
+  # Shared secret between clinic-app and the agent service. Empty = the MCP endpoint is closed.
+  service-token: ${AGENT_SERVICE_TOKEN:}
+
+ed:
+  agent:
+    llm:
+      # The ED AI agent calls the Claude API and costs money. Off unless explicitly set to true;
+      # it also needs ANTHROPIC_API_KEY and a manager turning it on per run (capped per run and per day).
+      enabled: ${ED_AGENT_LLM_ENABLED:false}
+    model: ${ED_AGENT_MODEL:claude-haiku-5-5}
+
 security:
   jwt:
     # Development default only. Set JWT_SECRET (at least 32 characters) anywhere else.
@@ -37,7 +61,7 @@ security:
 
 simulation:
   # Defaults for new runs; POST /api/simulation/start can override them per run.
-  tick-interval: ${SIMULATION_TICK_INTERVAL:5s}
+  tick-interval: ${SIMULATION_TICK_INTERVAL:60s}   # 60 s per simulated minute = real time
   minutes-per-tick: 1
   # One simulated day, then the run stops by itself.
   max-ticks: 1440

@@ -10,5 +10,17 @@ public enum AgentTool {
     SET_DEPARTMENT_STATUS,
     OPEN_ROOM,
     REQUEST_MEDICATION_RESTOCK,
-    GENERATE_SUMMARY
+    GENERATE_SUMMARY,
+    /** ED workflow (docs/ed-workflow.md): read the live ED flow. */
+    ED_READ_STATE,
+    /** ED workflow: open a standby station, after the backend's checks. */
+    ED_OPEN_STATION,
+    /** ED workflow: pick which ready station of an any-order group a patient takes first, after the backend's checks. */
+    ED_ROUTE_PATIENT,
+    /** ED workflow: record a suggestion for staff review; changes nothing. */
+    ED_SUGGEST,
+    /** ED workflow: read stored runs, metrics, journeys or comparisons; changes nothing. */
+    ED_READ_HISTORY,
+    /** ED workflow: write a conclusion about a run or a comparison; changes no simulation. */
+    ED_WRITE_FINDING
 }

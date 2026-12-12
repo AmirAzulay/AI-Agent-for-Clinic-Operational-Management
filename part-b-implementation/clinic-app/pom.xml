@@ -52,6 +52,18 @@
       <artifactId>postgresql</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- MCP server: exposes the agent's clinic tools at /mcp (Streamable HTTP). -->
+    <dependency>
+      <groupId>org.springframework.ai</groupId>
+      <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
+    </dependency>
+    <!-- Claude API (official SDK) for the ED agent loop. Called only when ED_AGENT_LLM_ENABLED=true,
+         ANTHROPIC_API_KEY is set, and a manager turns the agent on for the run going (it costs money). -->
+    <dependency>
+      <groupId>com.anthropic</groupId>
+      <artifactId>anthropic-java</artifactId>
+      <version>3.16.0</version>
+    </dependency>
     <dependency>
       <groupId>org.springdoc</groupId>
       <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>

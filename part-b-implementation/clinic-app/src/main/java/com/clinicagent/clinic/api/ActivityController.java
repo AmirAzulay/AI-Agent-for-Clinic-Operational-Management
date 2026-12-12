@@ -90,7 +90,7 @@ public class ActivityController {
                         case "TREATMENT_STARTED", "WALKED_OUT" -> Math.round(rs.getDouble(7) * 10) / 10.0;
                         default -> null;
                     };
-                    return new Event(at, simClock(run, at), type, rs.getLong(1), rs.getLong(2), rs.getString(3),
+                    return new Event(at, ClinicModel.clock(at), type, rs.getLong(1), rs.getLong(2), rs.getString(3),
                             rs.getString(4), waited);
                 }, run.getId(), from, upTo, limit);
 
@@ -100,12 +100,7 @@ public class ActivityController {
             departments.add(new DepartmentFlow(e.getKey(), names.get(e.getKey()), e.getValue()));
             total = total.add(e.getValue());
         }
-        return new Activity(run.getId(), simClock(run, to), minutes, departments, total, recent);
-    }
-
-    private static String simClock(SimulationRun run, Instant at) {
-        long minutes = Duration.between(run.getSimStartedAt(), at).toMinutes() + ClinicModel.START_HOUR * 60L;
-        return "%02d:%02d".formatted(Math.floorMod(minutes, 1440) / 60, Math.floorMod(minutes, 60));
+        return new Activity(run.getId(), ClinicModel.clock(to), minutes, departments, total, recent);
     }
 
     public record Activity(Long runId, String simClock, int minutes, List<DepartmentFlow> departments,
