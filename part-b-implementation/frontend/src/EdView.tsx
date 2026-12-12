@@ -128,6 +128,7 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
 }) {
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
+  const [show, setShow] = useState<'A' | 'B' | 'BOTH'>('B')
   const runId = status?.runId ?? null
   const mirrorId = status?.mirrorRunId ?? null
 
@@ -151,10 +152,17 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
         : mirrorId == null ? panel(runId, null) : (
           <>
             <ImprovementBar token={token} a={runId} b={mirrorId} running={!!status?.running} guard={guard} />
-            <div className="mirror-grid">
-              {panel(runId, 'A')}
-              {panel(mirrorId, 'B')}
-            </div>
+            <nav className="subtabs run-switch" aria-label="Which run to show">
+              {([['A', 'Run A · Regular day'], ['B', 'Run B · Smart ED'], ['BOTH', 'Both side by side']] as const).map(([k, label]) => (
+                <button key={k} className={show === k ? 'subtab active' : 'subtab'} onClick={() => setShow(k)}>{label}</button>
+              ))}
+            </nav>
+            {show === 'BOTH' ? (
+              <div className="mirror-grid">
+                {panel(runId, 'A')}
+                {panel(mirrorId, 'B')}
+              </div>
+            ) : show === 'A' ? panel(runId, 'A') : panel(mirrorId, 'B')}
           </>
         )}
     </>

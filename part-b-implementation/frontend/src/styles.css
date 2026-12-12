@@ -395,10 +395,10 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 
 /* A mirrored day: run A (regular) and run B (Smart ED) side by side */
 .mirror-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
-.mirror-side .columns { display: block; }
-.mirror-side .columns > .card { margin-bottom: 16px; }
-.mirror-side .stats-row { grid-template-columns: repeat(2, 1fr); }
-.mirror-side .table { font-size: 0.85em; }
+.mirror-grid .mirror-side .columns { display: block; }
+.mirror-grid .mirror-side .columns > .card { margin-bottom: 16px; }
+.mirror-grid .mirror-side .stats-row { grid-template-columns: repeat(2, 1fr); }
+.mirror-grid .mirror-side .table { font-size: 0.85em; }
 .side-title h2 { margin: 0; }
 .side-title p { margin: 4px 0 0; }
 .side-title-a { border-left: 4px solid #8a8f98; }
@@ -409,3 +409,4 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 @media (max-width: 1100px) { .mirror-grid { grid-template-columns: 1fr; } }
 .agent-panel.agent-on { border-left: 4px solid #2f7d4f; }
 .agent-panel h2 { display: flex; gap: 8px; align-items: center; }
+.run-switch { margin: 0 0 12px; }
