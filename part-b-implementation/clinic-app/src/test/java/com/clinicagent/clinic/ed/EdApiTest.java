@@ -142,6 +142,10 @@ class EdApiTest extends PostgresIntegrationTest {
                     .isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/comparisons", HttpMethod.POST, with(t, Map.of()), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/runs/restart", HttpMethod.POST, with(t, null), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.exchange("/api/ed/runs", HttpMethod.DELETE, with(t, null), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/status", HttpMethod.GET, with(t, null), String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
         }
         assertThat(rest.getForEntity("/api/ed/status", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
@@ -209,6 +213,89 @@ class EdApiTest extends PostgresIntegrationTest {
                 .containsExactly("ACTION_REJECTED", "REVIEW_REQUESTED", "ACTION_REJECTED", "REVIEW_REQUESTED", "ACTION_EXECUTED", "SUGGESTION");
         assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ? and station_id = 'XR-2'", Integer.class, runId))
                 .as("patients X-rayed in the opened room").isPositive();
+    }
+
+    @Test
+    void aRunRestartsFromZeroAndEndedRunsCanBeDeleted() {
+        String manager = manager();
+        long stored = startRun(manager, 7, 1.0, "OFF");
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=120", null, JsonNode.class);
+        call(manager, HttpMethod.POST, "/api/ed/runs/stop", null, JsonNode.class);
+        long comparison = call(manager, HttpMethod.POST, "/api/ed/comparisons",
+                Map.of("seedCount", 1, "trafficLevels", List.of(1.0)), JsonNode.class).path("id").asLong();
+
+        long first = startRun(manager, 3, 1.4, "SUGGEST");
+        JsonNode at = call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=180", null, JsonNode.class);
+        assertThat(at.path("now").path("clock").asText()).isEqualTo("11:00");
+        JsonNode restarted = call(manager, HttpMethod.POST, "/api/ed/runs/restart", null, JsonNode.class);
+        long second = restarted.path("runId").asLong();
+        assertThat(second).isNotEqualTo(first);
+        assertThat(restarted.path("running").asBoolean()).isTrue();
+        assertThat(restarted.path("now").path("clock").asText()).as("back to the start of the day").isEqualTo("08:00");
+        assertThat(restarted.path("seed").asLong()).isEqualTo(3);
+        assertThat(restarted.path("traffic").asDouble()).isEqualTo(1.4);
+        assertThat(jdbc.queryForObject("select count(*) from ed_runs where id = ?", Integer.class, first))
+                .as("the thrown-away run leaves nothing behind").isZero();
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/runs/" + second + "/patients", null, JsonNode.class)).isEmpty();
+
+        JsonNode deleted = call(manager, HttpMethod.DELETE, "/api/ed/runs", null, JsonNode.class);
+        assertThat(deleted.path("runs").asInt()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from ed_runs where id = ?", Integer.class, stored)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from ed_patients where run_id = ?", Integer.class, stored)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from ed_runs where id = ?", Integer.class, second))
+                .as("the run going now is kept").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from ed_runs where comparison_id = ?", Integer.class, comparison))
+                .as("comparison runs are kept").isEqualTo(2);
+        assertThat(rest.exchange("/api/ed/runs/restart", HttpMethod.POST, with(manager, null), String.class).getStatusCode()
+                .is2xxSuccessful()).isTrue();
+        call(manager, HttpMethod.POST, "/api/ed/runs/stop", null, JsonNode.class);
+        assertThat(rest.exchange("/api/ed/runs/restart", HttpMethod.POST, with(manager, null), String.class).getStatusCode())
+                .as("nothing to restart").isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    private long fullDay(String manager, long seed, String diagnostics) {
+        JsonNode status = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", seed, "traffic", 1.4,
+                "diagnostics", diagnostics, "advisor", "OFF", "autoTick", false), JsonNode.class);
+        call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=1440", null, JsonNode.class);
+        return status.path("runId").asLong();
+    }
+
+    @Test
+    void twoStoredRunsAreComparedSideBySide() {
+        String manager = manager();
+        long a = fullDay(manager, 5, "SEQUENTIAL");
+        long same = fullDay(manager, 5, "SEQUENTIAL");
+        long parallel = fullDay(manager, 5, "PARALLEL");
+        long otherSeed = fullDay(manager, 6, "SEQUENTIAL");
+        String staff = token("staff@clinic.local", "staff123");
+
+        JsonNode identical = call(staff, HttpMethod.GET, "/api/ed/run-pairs?a=" + a + "&b=" + same, null, JsonNode.class);
+        assertThat(identical.path("sameInputs").asBoolean()).isTrue();
+        assertThat(identical.path("differences")).isEmpty();
+        assertThat(identical.path("warnings")).as("both reached 24:00").isEmpty();
+        assertThat(identical.path("patients")).isNotEmpty();
+        assertThat(identical.path("patients")).as("same seed, same settings, no actions: the same day")
+                .allMatch(p -> !p.path("differs").asBoolean());
+        assertThat(identical.path("measures")).allMatch(m -> m.path("difference").asDouble() == 0.0);
+
+        JsonNode policy = call(staff, HttpMethod.GET, "/api/ed/run-pairs?a=" + a + "&b=" + parallel, null, JsonNode.class);
+        assertThat(policy.path("sameInputs").asBoolean()).isTrue();
+        assertThat(policy.path("differences").get(0).asText()).isEqualTo("diagnostics SEQUENTIAL vs PARALLEL");
+        assertThat(policy.path("measures").get(0).path("difference").asDouble()).as("same arrivals").isZero();
+        assertThat(policy.path("patients")).anyMatch(p -> p.path("differs").asBoolean());
+        JsonNode stored = call(staff, HttpMethod.GET, "/api/ed/runs/" + parallel + "/summary", null, JsonNode.class);
+        assertThat(policy.path("measures").get(7).path("b").asInt()).as("agrees with the run summary")
+                .isEqualTo(stored.path("totalWaitMinutes").asInt());
+
+        JsonNode seeds = call(staff, HttpMethod.GET, "/api/ed/run-pairs?a=" + a + "&b=" + otherSeed, null, JsonNode.class);
+        assertThat(seeds.path("sameInputs").asBoolean()).isFalse();
+        assertThat(seeds.path("patients")).as("different people behind the same IDs").isEmpty();
+        assertThat(seeds.path("warnings")).isNotEmpty();
+
+        assertThat(rest.exchange("/api/ed/run-pairs?a=" + a + "&b=" + a, HttpMethod.GET, with(staff, null), String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(rest.exchange("/api/ed/run-pairs?a=" + a + "&b=999999", HttpMethod.GET, with(staff, null), String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test

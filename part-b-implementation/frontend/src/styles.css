@@ -387,3 +387,8 @@ fieldset.levels { border: none; padding: 0; margin: 0; display: flex; gap: 10px;
 .table th.sortable:hover { color: var(--text); }
 .table-scroll { overflow-x: auto; }
 .stack { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.export-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.delta-good { color: #157f3b; font-weight: 600; }
+.delta-bad { color: #b42318; font-weight: 600; }
+.pair-actions { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.pair-actions li { border-left: 3px solid var(--border, #d0d5dd); padding-left: 8px; }

@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -98,6 +99,22 @@ public class EdController {
         return ed.stop();
     }
 
+    @PostMapping("/runs/restart")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public EdService.RunStatus restart(Authentication auth) {
+        return ed.restart(auth.getName());
+    }
+
+    public record Deleted(int runs) {
+    }
+
+    /** Deletes stored live runs that have ended (not the run going now, not comparisons). */
+    @DeleteMapping("/runs")
+    @PreAuthorize("hasRole('CLINIC_MANAGER')")
+    public Deleted deleteStoredRuns() {
+        return new Deleted(ed.deleteStoredRuns());
+    }
+
     @PostMapping("/runs/step")
     @PreAuthorize("hasRole('CLINIC_MANAGER')")
     public EdService.RunStatus step(@RequestParam(defaultValue = "1") @Min(1) @Max(1440) int minutes) {
@@ -172,6 +189,14 @@ public class EdController {
         EdService.RunView v = view(runId);
         return v.records().events().stream().filter(e -> type == null || type.contains(e.type()))
                 .sorted((a, b) -> Integer.compare(b.minute(), a.minute())).limit(limit).toList();
+    }
+
+    /** Two runs side by side: settings, totals, stages, patients and the actions taken in each. */
+    @GetMapping("/run-pairs")
+    public EdRunPair.Pair pair(@RequestParam long a, @RequestParam long b) {
+        if (a == b) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose two different runs");
+        EdService.RunView va = view(a), vb = view(b);
+        return EdRunPair.compare(ed.config(), ed.runStatus(a), va, ed.runStatus(b), vb);
     }
 
     private EdService.RunView view(long runId) {

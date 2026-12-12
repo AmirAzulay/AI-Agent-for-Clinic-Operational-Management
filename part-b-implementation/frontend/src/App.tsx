@@ -47,6 +47,7 @@ function parseTab(hash: string): Tab {
   if (hash === '#ed') return { kind: 'ed', section: 'flow' }
   if (hash === '#ed-compare') return { kind: 'ed', section: 'compare' }
   if (hash === '#ed-summary') return { kind: 'ed', section: 'summary' }
+  if (hash === '#ed-pair') return { kind: 'ed', section: 'pair' }
   if (hash === '#simulation') return { kind: 'simulation' }
   if (hash === '#medications') return { kind: 'medications' }
   if (hash === '#staff') return { kind: 'staff' }
@@ -57,6 +58,7 @@ function tabHash(tab: Tab): string {
   if (tab.kind === 'ed') {
     if (tab.section === 'journey') return tab.runId && tab.patientId ? `#ed-journey/${tab.runId}/${tab.patientId}` : '#ed-journey'
     if (tab.section === 'summary') return '#ed-summary'
+    if (tab.section === 'pair') return '#ed-pair'
     return tab.section === 'compare' ? '#ed-compare' : '#ed'
   }
   return tab.kind === 'department' ? `#department-${tab.id}` : `#${tab.kind}`

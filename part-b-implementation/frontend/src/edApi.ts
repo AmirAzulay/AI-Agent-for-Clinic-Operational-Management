@@ -76,6 +76,19 @@ export interface RunSummaryView { at: Time; patients: number; completed: number;
   averageTimeInEdMinutes: number | null; averageWaitMinutes: number | null; averageServiceMinutes: number | null
   rows: PatientTotals[]; stages: StageTotals[]; areas: AreaTotals[]; note: string }
 
+export interface PairMeasure { label: string; a: number | null; b: number | null; difference: number | null
+  lowerIsBetter: boolean | null; unit: string }
+export interface PairStage { stage: string; label: string; area: string; patientsA: number; patientsB: number
+  averageWaitA: number | null; averageWaitB: number | null; longestWaitA: number | null; longestWaitB: number | null
+  waitingNowA: number; waitingNowB: number }
+export interface PairPatient { patientId: string; priorityLevel: number; outcomeA: string | null; outcomeB: string | null
+  timeInEdA: number | null; timeInEdB: number | null; stillInEdA: boolean; stillInEdB: boolean
+  waitA: number | null; waitB: number | null; waitDifference: number | null
+  toFirstClinicianA: number | null; toFirstClinicianB: number | null; differs: boolean }
+export interface PairAction { at: Time; type: string; actor: string; resourceId: string | null; detail: string }
+export interface RunPair { a: EdStatus; b: EdStatus; sameInputs: boolean; differences: string[]; warnings: string[]
+  measures: PairMeasure[]; stages: PairStage[]; patients: PairPatient[]; actionsA: PairAction[]; actionsB: PairAction[]; note: string }
+
 export interface Finding { id: number; createdAt: string; runId: number | null; comparisonId: number | null; author: string; text: string }
 
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
@@ -90,6 +103,8 @@ export const edApi = {
   status: (t: string) => request<EdStatus>('/api/ed/status', {}, t),
   start: (t: string, body: StartEdRun) => request<EdStatus>('/api/ed/runs', json(body), t),
   stop: (t: string) => request<EdStatus>('/api/ed/runs/stop', { method: 'POST' }, t),
+  restart: (t: string) => request<EdStatus>('/api/ed/runs/restart', { method: 'POST' }, t),
+  deleteStoredRuns: (t: string) => request<{ runs: number }>('/api/ed/runs', { method: 'DELETE' }, t),
   step: (t: string, minutes: number) => request<EdStatus>(`/api/ed/runs/step?minutes=${minutes}`, { method: 'POST' }, t),
   speed: (t: string, speed: number) => request<EdStatus>('/api/ed/runs/speed', { method: 'PUT', body: JSON.stringify({ speed }) }, t),
   runs: (t: string) => request<RunSummary[]>('/api/ed/runs?limit=60', {}, t),
@@ -108,6 +123,7 @@ export const edApi = {
   summary: (t: string, runId: number, levels: number[], outcomes: string[]) =>
     request<RunSummaryView>(`/api/ed/runs/${runId}/summary?${[...levels.map((l) => `levels=${l}`),
       ...outcomes.map((o) => `outcomes=${o}`)].join('&')}`, {}, t),
+  pair: (t: string, a: number, b: number) => request<RunPair>(`/api/ed/run-pairs?a=${a}&b=${b}`, {}, t),
   findings: (t: string, target: { runId?: number; comparisonId?: number }) =>
     request<Finding[]>(`/api/ed/findings?${target.runId ? `runId=${target.runId}` : `comparisonId=${target.comparisonId}`}`, {}, t),
 }

@@ -4,7 +4,7 @@ import { Stat as StatCard } from './common'
 import {
   ADVISOR_LABEL, edApi, minutes, POLICY_LABEL, policyLabel, stat,
   type AdvisorMode, type ComparisonReport, type Diagnostics, type EdEvent, type EdStatus, type Flow, type Journey,
-  type Finding, type ListedComparison, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type Finding, type ListedComparison, type RunPair, type PairAction, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -28,12 +28,13 @@ function Findings({ token, runId, comparisonId, guard }: { token: string; runId?
   )
 }
 
-export type EdSection = 'flow' | 'journey' | 'summary' | 'compare'
+export type EdSection = 'flow' | 'journey' | 'summary' | 'pair' | 'compare'
 
 const REFRESH_MS = 2000
 
 const SECTION_LABEL: Record<EdSection, string> = {
-  flow: 'Live flow', journey: 'Patient journey', summary: 'Run summary', compare: 'Run comparison',
+  flow: 'Live flow', journey: 'Patient journey', summary: 'Run summary', pair: 'Two runs side by side',
+  compare: 'Policy comparison (many days)',
 }
 
 /** The ED workflow tab: live flow, patient journey and run comparison. Synthetic data only. */
@@ -91,7 +92,7 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
           IDs, priority levels, routes, durations and targets are generated or configured for the demonstration.
         </p>
         <nav className="subtabs" aria-label="ED views">
-          {(['flow', 'journey', 'summary', 'compare'] as EdSection[]).map((s) => (
+          {(['flow', 'journey', 'summary', 'pair', 'compare'] as EdSection[]).map((s) => (
             <button key={s} className={section === s ? 'subtab active' : 'subtab'} onClick={() => onSection(s)}>
               {SECTION_LABEL[s]}
             </button>
@@ -103,6 +104,7 @@ export default function EdView({ token, isManager, section, onSection, onUnautho
                                          reload={loadStatus} onPatient={openJourney} />}
       {section === 'journey' && <JourneyView token={token} status={status} guard={guard} link={journeyLink} onPatient={openJourney} />}
       {section === 'summary' && <SummaryView token={token} status={status} guard={guard} onPatient={openJourney} />}
+      {section === 'pair' && <PairView token={token} status={status} guard={guard} onPatient={openJourney} />}
       {section === 'compare' && <CompareView token={token} isManager={isManager} guard={guard} />}
     </>
   )
@@ -331,6 +333,10 @@ function StartPanel({ token, status, busy, act }: {
           </label>
           <button className="primary" disabled={busy} onClick={() => act(() => edApi.start(token,
             { traffic, diagnostics, advisor, speed, ...(seed ? { seed: Number(seed) } : {}) }))}>Start ED run</button>
+          <button className="danger" disabled={busy} onClick={() => {
+            if (window.confirm('Delete all stored ED runs that have ended, with their patients, stages and events? '
+              + 'Comparisons are kept. This cannot be undone.')) act(() => edApi.deleteStoredRuns(token))
+          }}>Delete stored runs</button>
         </div>
       ) : (
         <div className="ed-run-buttons">
@@ -341,6 +347,10 @@ function StartPanel({ token, status, busy, act }: {
               {[10, 30, 60, 120].map((s) => <option key={s} value={s}>{s}×</option>)}
             </select>
           </label>
+          <button disabled={busy} onClick={() => {
+            if (window.confirm('Throw this run away (nothing is stored) and start again from 08:00 with the same settings?'))
+              act(() => edApi.restart(token))
+          }}>Restart from 08:00</button>
           <button className="danger" disabled={busy} onClick={() => act(() => edApi.stop(token))}>Stop and store the run</button>
         </div>
       )}
@@ -685,6 +695,21 @@ function RunMetricsPanel({ metrics: m }: { metrics: MetricsView }) {
   )
 }
 
+/** Downloads rows as a CSV file Excel opens correctly (UTF-8 with BOM, quoted where needed). */
+function downloadCsv(filename: string, header: string[], rows: (string | number | null | undefined)[][]) {
+  const cell = (v: string | number | null | undefined) => {
+    const t = v == null ? '' : String(v)
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t
+  }
+  const text = [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 // ---------------------------------------------------------------------------------------------- run summary
 
 type SortKey = 'patientId' | 'priorityLevel' | 'outcome' | 'arrived' | 'timeInEdMinutes' | 'waitMinutes' | 'serviceMinutes'
@@ -744,6 +769,14 @@ function SummaryView({ token, status, guard, onPatient }: {
     <>
       <section className="card simulation" aria-label="Summary filters">
         <h2>Run summary {summary && <span className="muted small">at {summary.at.clock}{liveRun ? ' (live, updating)' : ''}</span>}</h2>
+        {summary && summary.patients > 0 && (
+          <div className="export-buttons">
+            <span className="muted small">Export to CSV (synthetic data, with the filters above):</span>
+            <button onClick={() => exportCsv('patients')}>Per patient</button>
+            <button onClick={() => exportCsv('stages')}>Per stage</button>
+            <button onClick={() => exportCsv('areas')}>Per area</button>
+          </div>
+        )}
         <div className="simulation-controls journey-filters">
           <label>Run
             <select value={runId ?? ''} onChange={(e) => setRunId(Number(e.target.value))}>
@@ -852,6 +885,218 @@ function SummaryView({ token, status, guard, onPatient }: {
             </div>
           </section>
           <p className="muted small">{summary.note}</p>
+        </>
+      )}
+    </>
+  )
+
+  function exportCsv(kind: 'patients' | 'stages' | 'areas') {
+    if (!summary || runId == null) return
+    const run = runOptions.find((r) => r.id === runId)
+    const context = [runId, run?.seed ?? '', run?.traffic ?? '', run ? policyLabel(run.policy) : '', summary.at.clock,
+      SEVERITY_LABEL[severity], STATE_LABEL[state]]
+    const contextHeader = ['run_id', 'seed', 'traffic', 'policy', 'simulated_time', 'severity_filter', 'status_filter']
+    const name = `ed-run-${runId}-${kind}-${summary.at.clock.replace(':', '')}.csv`
+    if (kind === 'patients') {
+      downloadCsv(name, [...contextHeader, 'patient_id', 'priority_level', 'status', 'current_stage', 'arrived', 'left',
+        'time_in_ed_min', 'still_in_ed', 'waiting_min', 'served_min', 'results_or_bed_min', 'arrival_to_triage_min',
+        'arrival_to_first_clinician_min'],
+      rows.map((r) => [...context, r.patientId, r.priorityLevel, OUTCOME[r.outcome], r.currentStage, r.arrivedAt.clock,
+        r.departedAt?.clock, r.timeInEdMinutes, r.stillInEd ? 'yes' : 'no', r.waitMinutes, r.serviceMinutes,
+        r.resultOrBedMinutes, r.arrivalToTriageMinutes, r.arrivalToFirstClinicianMinutes]))
+    } else if (kind === 'stages') {
+      downloadCsv(name, [...contextHeader, 'stage', 'area', 'kind', 'patients', 'total_wait_min', 'avg_wait_min',
+        'longest_wait_min', 'total_service_min', 'avg_service_min', 'waiting_now'],
+      summary.stages.map((st) => [...context, st.label, st.area, st.kind === 'DELAY' ? 'results or bed (no staff)' : 'service',
+        st.patients, st.kind === 'DELAY' ? '' : st.totalWaitMinutes, st.kind === 'DELAY' ? '' : st.averageWaitMinutes,
+        st.kind === 'DELAY' ? '' : st.longestWaitMinutes, st.totalServiceMinutes, st.averageServiceMinutes,
+        st.kind === 'DELAY' ? '' : st.waitingNow]))
+    } else {
+      downloadCsv(name, [...contextHeader, 'area', 'patients', 'waiting_min', 'served_min', 'results_or_bed_min', 'total_min'],
+        summary.areas.map((ar) => [...context, ar.area, ar.patients, ar.waitMinutes, ar.serviceMinutes, ar.resultOrBedMinutes,
+          ar.waitMinutes + ar.serviceMinutes + ar.resultOrBedMinutes]))
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- two runs
+
+function signed(v: number | null, unit = '') {
+  if (v == null) return '—'
+  const t = Number.isInteger(v) ? String(Math.abs(v)) : Math.abs(v).toFixed(1)
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${t}${unit ? ' ' + unit : ''}`
+}
+
+function deltaClass(v: number | null, lowerIsBetter: boolean | null) {
+  if (v == null || v === 0 || lowerIsBetter == null) return ''
+  return (lowerIsBetter ? v < 0 : v > 0) ? 'delta-good' : 'delta-bad'
+}
+
+function ActionList({ actions }: { actions: PairAction[] }) {
+  if (actions.length === 0) return <p className="muted small">No actions by a manager, the agent or the advisor.</p>
+  return (
+    <ul className="pair-actions">
+      {actions.map((x, i) => (
+        <li key={i}><span className="muted">{x.at.clock}</span> <strong>{x.actor}</strong> · {x.type.toLowerCase().replace(/_/g, ' ')}
+          {x.resourceId ? ` · ${x.resourceId}` : ''}<div className="small">{x.detail}</div></li>
+      ))}
+    </ul>
+  )
+}
+
+/** Two runs side by side. Same seed, traffic and configuration means identical patients. */
+function PairView({ token, status, guard, onPatient }: {
+  token: string; status: EdStatus | null; guard: Guard; onPatient: (runId: number, patientId: string) => void
+}) {
+  const [runs, setRuns] = useState<RunSummary[]>([])
+  const [a, setA] = useState<number | null>(null)
+  const [b, setB] = useState<number | null>(null)
+  const [pair, setPair] = useState<RunPair | null>(null)
+  const [onlyDiffering, setOnlyDiffering] = useState(true)
+
+  useEffect(() => {
+    guard(() => edApi.runs(token)).then((r) => {
+      if (!r) return
+      setRuns(r)
+      if (r.length >= 2) {
+        // Default: the newest run against the newest earlier run with the same patients, if there is one.
+        const newest = r[0]
+        const same = r.slice(1).filter((x) => x.seed === newest.seed && x.traffic === newest.traffic)
+        const twin = same.find((x) => x.mode === 'LIVE') ?? same[0] ?? r[1]
+        setB((v) => v ?? newest.id)
+        setA((v) => v ?? twin.id)
+      }
+    })
+  }, [guard, token, status?.runId])
+
+  const live = status?.running && (status.runId === a || status.runId === b)
+  useEffect(() => {
+    if (a == null || b == null || a === b) { setPair(null); return }
+    const load = () => guard(() => edApi.pair(token, a, b)).then((p) => p && setPair(p))
+    load()
+    if (!live) return
+    const timer = setInterval(load, REFRESH_MS * 2)
+    return () => clearInterval(timer)
+  }, [guard, token, a, b, live])
+
+  const label = (r: RunSummary) =>
+    `#${r.id} · ${r.mode === 'LIVE' ? 'live' : `comparison ${r.comparisonId}`} · seed ${r.seed} · ${r.traffic}× · ${policyLabel(r.policy)} · ${r.status.toLowerCase()}`
+  const patients = pair ? pair.patients.filter((p) => !onlyDiffering || p.differs) : []
+  const outcome = (o: string | null, still: boolean, t: number | null) =>
+    o == null ? 'not arrived yet' : `${OUTCOME[o]} · ${minutes(t)}${still ? ' so far' : ''}`
+
+  return (
+    <>
+      <section className="card simulation" aria-label="Choose two runs">
+        <h2>Two runs side by side</h2>
+        <div className="simulation-controls journey-filters">
+          <label>Run A (baseline)
+            <select value={a ?? ''} onChange={(e) => setA(Number(e.target.value))}>
+              <option value="" disabled>Choose a run…</option>
+              {runs.map((r) => <option key={r.id} value={r.id}>{label(r)}</option>)}
+            </select>
+          </label>
+          <label>Run B (compared with A)
+            <select value={b ?? ''} onChange={(e) => setB(Number(e.target.value))}>
+              <option value="" disabled>Choose a run…</option>
+              {runs.map((r) => <option key={r.id} value={r.id}>{label(r)}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="muted small">Pick two runs with the same seed and traffic to compare the same patients, e.g. one with
+          the agent acting and one with the advisor off. Differences are run B minus run A.</p>
+      </section>
+
+      {runs.length < 2 ? <p className="muted center">Store at least two runs first (start a run and stop it, twice).</p>
+        : a === b ? <p className="muted center">Choose two different runs.</p>
+        : !pair ? <p className="muted center">Loading…</p> : (
+        <>
+          <section className="card" aria-label="Are they comparable">
+            <h2>{pair.sameInputs ? 'Same patients in both runs' : 'Different patients'}{' '}
+              <span className={`badge ${pair.sameInputs ? 'status-normal' : 'status-warning'}`}>{pair.sameInputs ? 'paired' : 'not paired'}</span></h2>
+            <p className="small">Run A: #{pair.a.runId} · seed {pair.a.seed} · {pair.a.traffic}× · {policyLabel(pair.a.policy)} · at {pair.a.now?.clock}
+              <br />Run B: #{pair.b.runId} · seed {pair.b.seed} · {pair.b.traffic}× · {policyLabel(pair.b.policy)} · at {pair.b.now?.clock}</p>
+            <p className="small"><strong>What differs in the settings:</strong>{' '}
+              {pair.differences.length === 0 ? 'nothing; any difference below comes from actions taken during the runs.' : pair.differences.join(' · ')}</p>
+            {pair.warnings.map((w) => <p key={w} className="error small">{w}</p>)}
+          </section>
+
+          <section className="card" aria-label="Totals">
+            <h2>Totals</h2>
+            <table className="table">
+              <thead><tr><th>Measure</th><th className="num">Run A #{pair.a.runId}</th><th className="num">Run B #{pair.b.runId}</th>
+                <th className="num">Difference (B − A)</th></tr></thead>
+              <tbody>
+                {pair.measures.map((m) => (
+                  <tr key={m.label}><td>{m.label}</td>
+                    <td className="num">{m.a == null ? '—' : `${m.a}${m.unit ? ' ' + m.unit : ''}`}</td>
+                    <td className="num">{m.b == null ? '—' : `${m.b}${m.unit ? ' ' + m.unit : ''}`}</td>
+                    <td className={`num ${deltaClass(m.difference, m.lowerIsBetter)}`}>{signed(m.difference, m.unit)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="muted small">Green: better in run B. Red: worse in run B. Uncoloured: neither better nor worse.</p>
+          </section>
+
+          <section className="card" aria-label="Stages">
+            <h2>Per stage</h2>
+            <table className="table">
+              <thead><tr><th>Stage</th><th className="num">Patients A / B</th><th className="num">Avg wait A</th><th className="num">Avg wait B</th>
+                <th className="num">Difference</th><th className="num">Longest wait A / B</th><th className="num">Waiting now A / B</th></tr></thead>
+              <tbody>
+                {pair.stages.map((s) => {
+                  const d = s.averageWaitA != null && s.averageWaitB != null ? Math.round((s.averageWaitB - s.averageWaitA) * 10) / 10 : null
+                  return (
+                    <tr key={s.stage}><td>{s.label}<div className="muted small">{s.area}</div></td>
+                      <td className="num">{s.patientsA} / {s.patientsB}</td>
+                      <td className="num">{minutes(s.averageWaitA)}</td><td className="num">{minutes(s.averageWaitB)}</td>
+                      <td className={`num ${deltaClass(d, true)}`}>{s.averageWaitA == null ? '—' : signed(d, 'min')}</td>
+                      <td className="num">{s.longestWaitA == null ? '—' : `${minutes(s.longestWaitA)} / ${minutes(s.longestWaitB)}`}</td>
+                      <td className="num">{s.averageWaitA == null ? '—' : `${s.waitingNowA} / ${s.waitingNowB}`}</td></tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </section>
+
+          <div className="columns">
+            <section className="card" aria-label="Actions in run A"><h2>Actions in run A #{pair.a.runId}</h2><ActionList actions={pair.actionsA} /></section>
+            <section className="card" aria-label="Actions in run B"><h2>Actions in run B #{pair.b.runId}</h2><ActionList actions={pair.actionsB} /></section>
+          </div>
+
+          {pair.sameInputs && (
+            <section className="card" aria-label="Per patient">
+              <h2>Per patient <span className="muted small">{pair.patients.filter((p) => p.differs).length} of {pair.patients.length} patients
+                went differently</span></h2>
+              <label className="inline small"><input type="checkbox" checked={onlyDiffering} onChange={(e) => setOnlyDiffering(e.target.checked)} />
+                {' '}Only patients whose journey differs</label>
+              {patients.length === 0 ? <p className="muted small">Every patient went exactly the same way in both runs.</p> : (
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead><tr><th>Patient</th><th>Severity</th><th>Run A</th><th>Run B</th><th className="num">Waiting A</th>
+                      <th className="num">Waiting B</th><th className="num">Difference</th><th className="num">To first clinician A / B</th></tr></thead>
+                    <tbody>
+                      {patients.map((p) => (
+                        <tr key={p.patientId}>
+                          <td>{p.patientId}<div className="small">
+                            {pair.a.runId != null && p.outcomeA && <button className="link" onClick={() => onPatient(pair.a.runId!, p.patientId)}>journey A</button>}
+                            {' '}{pair.b.runId != null && p.outcomeB && <button className="link" onClick={() => onPatient(pair.b.runId!, p.patientId)}>journey B</button>}
+                          </div></td>
+                          <td><LevelBadge level={p.priorityLevel} /></td>
+                          <td className="small">{outcome(p.outcomeA, p.stillInEdA, p.timeInEdA)}</td>
+                          <td className="small">{outcome(p.outcomeB, p.stillInEdB, p.timeInEdB)}</td>
+                          <td className="num">{minutes(p.waitA)}</td><td className="num">{minutes(p.waitB)}</td>
+                          <td className={`num ${deltaClass(p.waitDifference, true)}`}>{signed(p.waitDifference, 'min')}</td>
+                          <td className="num">{minutes(p.toFirstClinicianA)} / {minutes(p.toFirstClinicianB)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+          <p className="muted small">{pair.note}</p>
         </>
       )}
     </>

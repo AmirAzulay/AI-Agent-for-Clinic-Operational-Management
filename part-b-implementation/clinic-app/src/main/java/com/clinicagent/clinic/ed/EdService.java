@@ -147,6 +147,43 @@ public class EdService {
         }
     }
 
+    /**
+     * Throws the live run away without storing anything and starts it again from 08:00 with the
+     * same seed and settings, so the day replays from zero.
+     */
+    public RunStatus restart(String user) {
+        lock.lock();
+        try {
+            Live l = requireLive();
+            if (l.scheduled != null) l.scheduled.cancel(false);
+            StartRequest same = jdbc.queryForObject(
+                    "select seed, traffic, diagnostics_policy, advisor_mode from ed_runs where id = ?",
+                    (rs, i) -> new StartRequest(rs.getLong(1), rs.getDouble(2), Diagnostics.valueOf(rs.getString(3)),
+                            AdvisorMode.valueOf(rs.getString(4)), l.speed, l.autoTick), l.runId);
+            live = null;
+            jdbc.update("delete from ed_runs where id = ?", l.runId);
+            log.info("ED run {} discarded at simulated minute {} and restarted from zero", l.runId, l.sim.now());
+            return start(same, user);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Deletes the stored live runs that have ended, with their patients, stages, events and
+     * findings (cascade). The run going now and the comparisons are kept.
+     */
+    public int deleteStoredRuns() {
+        lock.lock();
+        try {
+            int deleted = jdbc.update("delete from ed_runs where mode = 'LIVE' and status <> 'RUNNING'");
+            log.info("Deleted {} stored ED runs", deleted);
+            return deleted;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Plays {@code minutes} simulated minutes right now (manual runs, tests, demos). */
     public RunStatus step(int minutes) {
         lock.lock();
