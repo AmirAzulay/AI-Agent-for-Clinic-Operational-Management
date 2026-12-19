@@ -32,9 +32,15 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
     @Autowired
     EdService ed;
 
+    @org.junit.jupiter.api.BeforeEach
+    void actsOnItsOwnDay() {
+        loop.setActorForTests(true);
+    }
+
     @AfterEach
     void cleanUp() {
         loop.useForTests(null);
+        loop.setActorForTests(false);
         if (ed.status().running()) ed.stop();
         jdbc.update("delete from ed_runs");
         jdbc.update("delete from ai_actions");
@@ -54,8 +60,9 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
         @Override
         public Session open(String system, List<ToolSpec> tools) {
             assertThat(system).contains("never assign or change clinical urgency");
-            assertThat(tools).extracting(ToolSpec::name).containsExactly("open_ed_station", "route_ed_patient",
-                    "keep_staff_on_stage", "page_on_call_doctor", "suggest_ed_action");
+            // Only the tools that can work now are offered: keeping staff and suggesting always are, the rest depend on the moment.
+            assertThat(tools).extracting(ToolSpec::name).contains("keep_staff_on_stage", "suggest_ed_action")
+                    .isSubsetOf("open_ed_station", "route_ed_patient", "keep_staff_on_stage", "page_on_call_doctor", "suggest_ed_action");
             wakes++;
             boolean first = wakes == 1;
             return new Session() {

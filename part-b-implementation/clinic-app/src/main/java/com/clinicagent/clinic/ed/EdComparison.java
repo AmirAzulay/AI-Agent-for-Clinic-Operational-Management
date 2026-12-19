@@ -92,6 +92,11 @@ public final class EdComparison {
     }
 
     public static Result run(EdConfig config, Request request) {
+        return run(config, request, EdRules.defaults(config), EdRules.defaults(config));
+    }
+
+    /** As {@link #run(EdConfig, Request)}, with the AI engine's rules for each side (a rule change is tested this way). */
+    public static Result run(EdConfig config, Request request, EdRules baselineRules, EdRules candidateRules) {
         List<Run> runs = new ArrayList<>();
         List<Scenario> scenarios = new ArrayList<>();
         List<String> worse = new ArrayList<>();
@@ -104,8 +109,8 @@ public final class EdComparison {
             int minArrivals = Integer.MAX_VALUE, maxArrivals = 0;
             for (long seed : request.seeds()) {
                 EdInputs inputs = EdInputs.generate(config, seed, traffic);
-                EdSimulator a = new EdSimulator(config, inputs, request.baseline()).runToEnd();
-                EdSimulator b = new EdSimulator(config, inputs, request.candidate()).runToEnd();
+                EdSimulator a = new EdSimulator(config, inputs, request.baseline(), baselineRules).runToEnd();
+                EdSimulator b = new EdSimulator(config, inputs, request.candidate(), candidateRules).runToEnd();
                 identical &= a.inputs() == b.inputs() && sameArrivals(a.records(), b.records());
                 minArrivals = Math.min(minArrivals, inputs.patients().size());
                 maxArrivals = Math.max(maxArrivals, inputs.patients().size());

@@ -21,6 +21,14 @@ public interface EdAgentHook {
      */
     WakeResult wake(long runId, String trigger, double budgetUsd);
 
+    /**
+     * True when the agent acts (on its own copy of the day, run C); false when it only advises (suggestions on the
+     * AI-improved day, never an action), so no copy of the day is needed.
+     */
+    default boolean actsOnItsOwnDay() {
+        return true;
+    }
+
     record WakeResult(double costUsd, long inputTokens, long outputTokens, int toolCalls, String note) {
     }
 }

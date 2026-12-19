@@ -540,6 +540,43 @@ class EdSimulatorTest {
     }
 
     @Test
+    void aNurseIsNotKeptOnDischargesWhileTriageHasTheLongerQueue() {
+        EdConfig config = demo();
+        EdInputs inputs = EdInputs.generate(config, 1000, 1.8);
+        String refused = null;
+        for (int minute = 60; minute <= 900 && refused == null; minute += 15) {
+            EdSimulator sim = new EdSimulator(config, inputs, new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+            sim.advanceTo(minute);
+            EdSimulator.ActionResult r = sim.focusStaff("RN-1", "DISCHARGE", 60, "AGENT", "discharges are queueing");
+            if (!r.executed() && r.message().contains("longer queue")) refused = r.message();
+        }
+        // On this very busy day triage jams at some point, and then a triage nurse stays on triage.
+        assertThat(refused).isNotNull().contains("triage has a longer queue").contains("than discharge");
+    }
+
+    @Test
+    void theAgentIsOfferedOnlyTheToolsThatCanWorkNow() {
+        EdConfig config = demo();
+        EdSimulator quiet = new EdSimulator(config, EdInputs.generate(config, 1000, 0.5), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        quiet.advanceTo(5);
+        assertThat(quiet.blockedAgentTools()).containsKeys("open_ed_station", "page_on_call_doctor")
+                .doesNotContainKeys("keep_staff_on_stage", "suggest_ed_action");
+        assertThat(quiet.blockedAgentTools().get("page_on_call_doctor")).contains("nobody is waiting");
+
+        // On a very busy day the rules open X-ray room 2: from then on the agent is not offered "open a room".
+        EdSimulator busy = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        String openBlocked = null;
+        for (int minute = 30; minute <= 900 && openBlocked == null; minute += 15) {
+            busy.advanceTo(minute);
+            String why = busy.blockedAgentTools().get("open_ed_station");
+            if (why != null && why.contains("XR-2 is already open")) openBlocked = why;
+        }
+        assertThat(openBlocked).isNotNull();
+        // What is blocked is exactly what the server would refuse.
+        assertThat(busy.openStation("XR-2", "AGENT", "the X-ray queue is long").message()).contains("already open");
+    }
+
+    @Test
     void theAgentCannotPageOnADayWithoutTheAiEngine() {
         EdConfig config = demo();
         EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), SEQUENTIAL);
@@ -548,7 +585,7 @@ class EdSimulatorTest {
     }
 
     @Test
-    void aNurseKeptOnDischargesDoesOnlyDischargesUntilTheFocusEnds() {
+    void aNurseKeptOnDischargesTakesThemFirstUntilTheFocusEnds() {
         EdConfig config = demo();
         EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
         sim.advanceTo(300);
@@ -559,7 +596,14 @@ class EdSimulatorTest {
         sim.advanceTo(360);
         List<StageRecord> rn3 = sim.records().stages().stream()
                 .filter(s -> "RN-3".equals(s.staffId()) && s.startedMinute() != null && s.startedMinute() > 300 && s.startedMinute() < 360).toList();
-        assertThat(rn3).isNotEmpty().allSatisfy(s -> assertThat(s.stage()).isEqualTo("DISCHARGE"));
+        assertThat(rn3).anySatisfy(s -> assertThat(s.stage()).isEqualTo("DISCHARGE"));
+        // "First", not "only": RN-3 took other work only at a moment when no discharge was waiting.
+        List<StageRecord> all = sim.records().stages();
+        assertThat(rn3).filteredOn(s -> !s.stage().equals("DISCHARGE")).allSatisfy(other -> assertThat(all).noneSatisfy(d -> {
+            assertThat(d.stage()).isEqualTo("DISCHARGE");
+            assertThat(d.readyMinute()).isNotNull().isLessThan(other.startedMinute());
+            assertThat(d.startedMinute()).isNotNull().isGreaterThan(other.startedMinute());
+        }));
         assertThat(sim.records().events()).anySatisfy(e -> assertThat(e.type()).isEqualTo("FOCUS_ENDED"));
         sim.advanceTo(480);
         assertThat(sim.records().stages().stream().filter(s -> "RN-3".equals(s.staffId()) && s.startedMinute() != null
@@ -613,5 +657,47 @@ class EdSimulatorTest {
         assertThat(xrayOnly).isNotEmpty();
         assertThat(records.stages()).filteredOn(st -> xrayOnly.contains(st.patientId()))
                 .extracting(StageRecord::stage).contains("IMAGING").doesNotContain("LAB_DRAW", "LAB_RESULT");
+    }
+
+    @Test
+    void theDefaultRulesAreTheConfiguredOnesAndEachSettingChangesOnlyTheAiImprovedDay() {
+        EdConfig config = demo();
+        EdRules defaults = EdRules.defaults(config);
+        assertThat(defaults.xrayQueueTrigger()).isEqualTo(config.advisor().queueTrigger());
+        assertThat(defaults.pageQueueTrigger()).isEqualTo(config.onCall().queueTrigger());
+        assertThat(defaults.nearWalkoutShare()).isEqualTo(EdSimulator.NEAR_WALKOUT_SHARE);
+        assertThat(defaults.dischargeFirst()).isFalse();
+        assertThat(EdRules.check("pageQueueTrigger", 1.0)).get().asString().contains("between 2 and 8");
+        assertThat(EdRules.check("nearWalkoutShare", 0.5)).isEmpty();
+
+        EdInputs in = EdInputs.generate(config, 11, 1.8);
+        Policy ai = new Policy(Diagnostics.SMART, AdvisorMode.AUTO);
+        Policy today = new Policy(Diagnostics.SEQUENTIAL, AdvisorMode.OFF);
+        var withDefaults = new EdSimulator(config, in, ai).runToEnd().records();
+        assertThat(new EdSimulator(config, in, ai, defaults).runToEnd().records()).isEqualTo(withDefaults);
+        // Paging much earlier changes the AI-improved day...
+        EdRules early = defaults.with("pageQueueTrigger", 2).with("pageWaitMinutes", 15);
+        assertThat(new EdSimulator(config, in, ai, early).runToEnd().records()).isNotEqualTo(withDefaults);
+        // ...and never today's process, which has no AI engine.
+        assertThat(new EdSimulator(config, in, today, early.with("dischargeFirst", 1)).runToEnd().records())
+                .isEqualTo(new EdSimulator(config, in, today).runToEnd().records());
+    }
+
+    @Test
+    void dischargesFirstMakesDischargesStartSoonerWhenTheyAreTheLongestNursingQueue() {
+        EdConfig config = demo();
+        Policy ai = new Policy(Diagnostics.SMART, AdvisorMode.AUTO);
+        double off = 0, on = 0;
+        for (long seed = 1; seed <= 10; seed++) {
+            EdInputs in = EdInputs.generate(config, seed, 1.8);
+            off += averageWait(new EdSimulator(config, in, ai).runToEnd().records(), "DISCHARGE");
+            on += averageWait(new EdSimulator(config, in, ai, EdRules.defaults(config).with("dischargeFirst", 1)).runToEnd().records(), "DISCHARGE");
+        }
+        assertThat(on).isLessThan(off);
+    }
+
+    private static double averageWait(EdRecords.RunRecords r, String stage) {
+        return r.stages().stream().filter(s -> s.stage().equals(stage) && s.readyMinute() != null && s.startedMinute() != null)
+                .mapToInt(s -> s.startedMinute() - s.readyMinute()).average().orElse(0);
     }
 }
