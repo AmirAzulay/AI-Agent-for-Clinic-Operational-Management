@@ -104,10 +104,24 @@ export interface Finding { id: number; createdAt: string; runId: number | null; 
 
 export interface ActionOutcome { executed: boolean; message: string; runId: number | null; simTime: Time | null }
 
-/** The AI agent (Claude API) for the run going. It costs money, so it is off until a manager turns it on. */
+/** The AI agent (Claude or Gemini API) for the run going. It costs money, so it is off until a manager turns it on. */
 export interface AgentStatus { available: boolean; unavailableReason: string | null; model: string | null; runGoing: boolean
   actingRunId: number | null; on: boolean; thinking: boolean; wakes: number; maxWakes: number; costUsd: number; runCapUsd: number
-  costTodayUsd: number; dayCapUsd: number; note: string | null }
+  costTodayUsd: number; dayCapUsd: number; note: string | null; mode: 'ADVISOR' | 'ACTOR' | null }
+
+/** One AI-engine rule setting: what it does, its value now, its default and allowed range. */
+export interface RuleSetting { key: string; rule: string; label: string; description: string; value: number; defaultValue: number
+  min: number; max: number; step: number }
+export interface RuleTotals { walkedOut: number; completed: number; stillInEd: number; averageTimeInEdMinutes: number }
+export interface RuleTest { days: number; firstSeed: number; levels: { traffic: number; now: RuleTotals; changed: RuleTotals }[]
+  now: RuleTotals; changed: RuleTotals; verdict: string; summary: string }
+/** A rule change proposed by the AI agent or a manager, tested on many days, then approved or rejected by a manager. */
+export interface RuleProposal { id: number; createdAt: string; proposedBy: string; basedOnRun: number | null; setting: string; rule: string
+  label: string; oldValue: number; newValue: number; why: string; status: 'TESTED' | 'APPROVED' | 'REJECTED'
+  verdict: 'BETTER' | 'WORSE' | 'MIXED' | 'SAME'; result: RuleTest; decidedBy: string | null; decidedAt: string | null }
+export interface RulesView { rules: RuleSetting[]; proposals: RuleProposal[]; testDays: number; testTraffic: number[]
+  designerAvailable: boolean; designerUnavailableReason: string | null; model: string | null; lastAiDay: number | null }
+export interface DesignResult { proposal: RuleProposal | null; note: string; costUsd: number }
 
 export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number
   mirrorDiagnostics?: Diagnostics; mirrorAdvisor?: AdvisorMode }
@@ -129,6 +143,12 @@ export const edApi = {
   agent: (t: string) => request<AgentStatus>('/api/ed/agent', {}, t),
   setAgent: (t: string, on: boolean, confirmCost: boolean) =>
     request<AgentStatus>('/api/ed/agent', { method: 'PUT', body: JSON.stringify({ on, confirmCost }) }, t),
+  rules: (t: string) => request<RulesView>('/api/ed/rules', {}, t),
+  proposeRule: (t: string, setting: string, value: number, why: string) =>
+    request<RuleProposal>('/api/ed/rules/proposals', json({ setting, value, why }), t),
+  designRule: (t: string) => request<DesignResult>('/api/ed/rules/design', json({}), t),
+  decideRule: (t: string, id: number, decision: 'approve' | 'reject' | 'undo') =>
+    request<RuleProposal>(`/api/ed/rules/proposals/${id}/${decision}`, { method: 'POST' }, t),
   events: (t: string, runId: number, types: string[], limit = 2000) =>
     request<EdEvent[]>(`/api/ed/runs/${runId}/events?${types.map((x) => `type=${x}`).join('&')}&limit=${limit}`, {}, t),
   flow: (t: string, runId: number) => request<Flow>(`/api/ed/runs/${runId}/flow`, {}, t),

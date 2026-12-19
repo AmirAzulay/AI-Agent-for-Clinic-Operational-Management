@@ -48,10 +48,14 @@ agent:
 ed:
   agent:
     llm:
-      # The ED AI agent calls the Claude API and costs money. Off unless explicitly set to true;
-      # it also needs ANTHROPIC_API_KEY and a manager turning it on per run (capped per run and per day).
+      # The ED AI agent calls a model API and costs money. Off unless explicitly set to true;
+      # it also needs the model's key (ANTHROPIC_API_KEY, or GEMINI_API_KEY for a gemini-* model) and a manager turning it on per run (capped per run and per day).
       enabled: ${ED_AGENT_LLM_ENABLED:false}
+    # claude-haiku-5-5, or a Google model such as gemini-3.1-flash-lite (see EdAgentLoop.PRICES).
     model: ${ED_AGENT_MODEL:claude-haiku-5-5}
+    # ADVISOR (default): during the day the agent only writes suggestions on the AI-improved day, never acts.
+    # ACTOR: it acts on its own copy of the day (run C), measured against the rules alone.
+    mode: ${ED_AGENT_MODE:ADVISOR}
     # Free run: when the agent is enabled and has a key, every new day starts with it on (its own run C),
     # with no manager turning it on. The caps per day played and per calendar day still apply.
     auto-start: ${ED_AGENT_AUTO_START:true}

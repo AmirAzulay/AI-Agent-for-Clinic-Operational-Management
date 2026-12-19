@@ -182,8 +182,9 @@ public class EdService {
             Policy policy = new Policy(request.diagnostics() != null ? request.diagnostics() : Diagnostics.SEQUENTIAL,
                     request.advisor() != null ? request.advisor() : AdvisorMode.SUGGEST);
             Instant simStart = simStart();
-            EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy);
-            long runId = insertRun("LIVE", null, seed, traffic, policy, simStart, "RUNNING", user);
+            EdRules rules = currentRules();
+            EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy, rules);
+            long runId = insertRun("LIVE", null, seed, traffic, policy, rules, simStart, "RUNNING", user);
             Live l = new Live();
             l.runId = runId;
             l.sim = sim;
@@ -191,8 +192,8 @@ public class EdService {
             l.speed = speed;
             l.autoTick = request.autoTick() == null || request.autoTick();
             if (request.mirror() != null) {
-                l.mirror = new EdSimulator(config, EdInputs.generate(config, seed, traffic), request.mirror());
-                l.mirrorRunId = insertRun("LIVE", null, seed, traffic, request.mirror(), simStart, "RUNNING", user);
+                l.mirror = new EdSimulator(config, EdInputs.generate(config, seed, traffic), request.mirror(), rules);
+                l.mirrorRunId = insertRun("LIVE", null, seed, traffic, request.mirror(), rules, simStart, "RUNNING", user);
                 jdbc.update("update ed_runs set mirror_of = ? where id = ?", runId, l.mirrorRunId);
                 log.info("ED run {} mirrors run {} (same patients) with policy {}", l.mirrorRunId, runId, request.mirror());
             }
@@ -337,7 +338,7 @@ public class EdService {
 
     public record AgentStatus(boolean available, String unavailableReason, String model, boolean runGoing, Long actingRunId,
                               boolean on, boolean thinking, int wakes, int maxWakes, double costUsd, double runCapUsd,
-                              double costTodayUsd, double dayCapUsd, String note) {
+                              double costTodayUsd, double dayCapUsd, String note, String mode) {
     }
 
     public AgentStatus agentStatus() {
@@ -348,7 +349,8 @@ public class EdService {
             return new AgentStatus(why.isEmpty(), why.orElse(null), agent == null ? null : agent.model(), l != null,
                     l == null ? null : actingId(l), l != null && l.agentOn, l != null && l.agentBusy,
                     l == null ? 0 : l.agentWakes, AGENT_MAX_WAKES, l == null ? 0 : round6(l.agentCost), AGENT_RUN_CAP_USD,
-                    round6(agentCostToday()), AGENT_DAY_CAP_USD, l == null ? null : l.agentNote);
+                    round6(agentCostToday()), AGENT_DAY_CAP_USD, l == null ? null : l.agentNote,
+                    agent == null ? null : agent.actsOnItsOwnDay() ? "ACTOR" : "ADVISOR");
         } finally {
             lock.unlock();
         }
@@ -384,10 +386,10 @@ public class EdService {
 
     /** Turns the agent on, making its own day (run C) first when the day is mirrored. Lock held. */
     private void turnAgentOn(Live l, String by) {
-        if (l.mirror != null && l.agentSim == null) {
-            l.agentSim = new EdSimulator(config, l.mirror.inputs(), l.mirror.policy());
+        if (l.mirror != null && l.agentSim == null && agent != null && agent.actsOnItsOwnDay()) {
+            l.agentSim = new EdSimulator(config, l.mirror.inputs(), l.mirror.policy(), l.mirror.rules());
             l.agentSim.advanceTo(l.mirror.now());
-            l.agentRunId = insertRun("LIVE", null, l.mirror.inputs().seed(), l.mirror.inputs().traffic(), l.mirror.policy(),
+            l.agentRunId = insertRun("LIVE", null, l.mirror.inputs().seed(), l.mirror.inputs().traffic(), l.mirror.policy(), l.mirror.rules(),
                     l.simStart, "RUNNING", by);
             jdbc.update("update ed_runs set mirror_of = ? where id = ?", l.runId, l.agentRunId);
             l.pagerCursor = l.agentSim.eventsFrom(0).size();
@@ -441,13 +443,19 @@ public class EdService {
             return agent.wake(runId, trigger, budget);
         } catch (RuntimeException e) {
             log.warn("ED agent wake failed: {}", e.toString());
-            return new EdAgentHook.WakeResult(0, 0, 0, 0, "The agent call failed (" + e.getClass().getSimpleName() + "), nothing was changed");
+            String why = String.valueOf(e.getMessage()).contains("daily quota") ? "the model's free daily quota is used up"
+                    : String.valueOf(e.getMessage()).contains(" 429") ? "the model's rate limit was reached"
+                    : e.getClass().getSimpleName();
+            return new EdAgentHook.WakeResult(0, 0, 0, 0, FAILED_CALL + " (" + why + "), nothing was changed");
         }
     }
 
+    /** A wake whose model call failed changed nothing and cost nothing, so it does not count toward the wake limit. */
+    static final String FAILED_CALL = "The agent call failed";
+
     private void completeWake(Live l, EdSimulator sim, int minute, String trigger, EdAgentHook.WakeResult r) {
         l.agentBusy = false;
-        l.agentWakes++;
+        if (!r.note().startsWith(FAILED_CALL)) l.agentWakes++;
         l.agentCost += r.costUsd();
         l.lastBeat = clock.instant();
         l.agentNote = r.note();
@@ -474,6 +482,29 @@ public class EdService {
         return waiting.entrySet().stream().filter(e -> e.getValue() >= 3).findFirst()
                 .map(e -> "%d waiting for %s".formatted(e.getValue(), sim.config().stages().get(e.getKey()).label()))
                 .orElse(null);
+    }
+
+    /** The last finished AI-improved live day (the rule designer reads it), if any. */
+    public Optional<Long> lastFinishedAiDay() {
+        // Run B of the latest finished mirrored day: the rules alone (run C, the acting agent's copy, is the second mirror).
+        return jdbc.query("""
+                select (select m.id from ed_runs m where m.mirror_of = r.id order by m.id limit 1) as b
+                from ed_runs r where r.mode = 'LIVE' and r.mirror_of is null and r.status = 'COMPLETED'
+                    and exists (select 1 from ed_runs m where m.mirror_of = r.id and m.diagnostics_policy = 'SMART' and m.advisor_mode = 'AUTO')
+                order by r.id desc limit 1""", (rs, i) -> rs.getLong(1)).stream().findFirst();
+    }
+
+    /** What the agent may still spend today under the daily cap (the rule designer shares it). */
+    public double agentBudgetLeftToday() {
+        return Math.max(0, AGENT_DAY_CAP_USD - agentCostToday());
+    }
+
+    /** Logs one agent call that is not a live wake (the rule designer), so it counts toward the daily cap. */
+    public void recordAgentCall(Long runId, String model, String trigger, EdAgentHook.WakeResult r) {
+        jdbc.update("""
+                insert into ed_agent_calls (run_id, sim_minute, model, trigger, input_tokens, output_tokens, cost_usd, tool_calls, note)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)""", runId, 0, model, trigger, r.inputTokens(), r.outputTokens(), r.costUsd(),
+                r.toolCalls(), r.note());
     }
 
     private double agentCostToday() {
@@ -568,6 +599,19 @@ public class EdService {
     private static String withName(String text, Actor actor) {
         if (text == null) return null;
         return actor.name() == null || text.strip().length() < 10 ? text : text.strip() + " [" + actor.name() + "]";
+    }
+
+    /** The agent's tools that cannot work now in a live run, with why (none when the run is not live). */
+    public Map<String, String> blockedAgentTools(long runId) {
+        lock.lock();
+        try {
+            if (live == null) return Map.of();
+            EdSimulator sim = Objects.equals(live.agentRunId, runId) ? live.agentSim
+                    : Objects.equals(live.mirrorRunId, runId) ? live.mirror : live.runId == runId ? live.sim : null;
+            return sim == null ? Map.of() : sim.blockedAgentTools();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** On-call doctors and staff kept on one stage in a live run, for the agent's picture of the state. */
@@ -715,7 +759,7 @@ public class EdService {
     public List<Long> storeBatchHeaders(List<EdSimulator> sims, Long comparisonId, String user) {
         Instant simStart = simStart();
         return tx.execute(status -> sims.stream().map(sim -> {
-            long runId = insertRun("BATCH", comparisonId, sim.inputs().seed(), sim.inputs().traffic(), sim.policy(), simStart,
+            long runId = insertRun("BATCH", comparisonId, sim.inputs().seed(), sim.inputs().traffic(), sim.policy(), sim.rules(), simStart,
                     "COMPLETED", user);
             jdbc.update("update ed_runs set sim_now = ?, stopped_at = ? where id = ?", ts(simStart, sim.now()),
                     Timestamp.from(clock.instant()), runId);
@@ -797,16 +841,16 @@ public class EdService {
 
     private Optional<RunView> load(long runId) {
         List<Object[]> run = jdbc.query("""
-                select sim_started_at, sim_now, mode, seed, traffic, diagnostics_policy, advisor_mode, config_hash
+                select sim_started_at, sim_now, mode, seed, traffic, diagnostics_policy, advisor_mode, config_hash, rules::text
                 from ed_runs where id = ?""",
                 (rs, i) -> new Object[] {rs.getTimestamp(1).toInstant(), rs.getTimestamp(2).toInstant(), rs.getString(3),
-                        rs.getLong(4), rs.getDouble(5), rs.getString(6), rs.getString(7), rs.getString(8)}, runId);
+                        rs.getLong(4), rs.getDouble(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9)}, runId);
         if (run.isEmpty()) return Optional.empty();
         Object[] r = run.getFirst();
         Instant simStart = (Instant) r[0];
         if ("BATCH".equals(r[2])) {
             return Optional.of(replay(runId, simStart, (long) r[3], (double) r[4],
-                    new Policy(Diagnostics.valueOf((String) r[5]), AdvisorMode.valueOf((String) r[6])), (String) r[7]));
+                    new Policy(Diagnostics.valueOf((String) r[5]), AdvisorMode.valueOf((String) r[6])), (String) r[7], rulesFrom((String) r[8])));
         }
         int now = minute(simStart, (Instant) run.getFirst()[1]);
         List<PatientRecord> patients = jdbc.query("select * from ed_patients where run_id = ? order by arrived_at, patient_id",
@@ -832,23 +876,62 @@ public class EdService {
     }
 
     /** Rebuilds a comparison run from its seed: same config, same inputs, same policy, same result. */
-    private RunView replay(long runId, Instant simStart, long seed, double traffic, Policy policy, String configHash) {
+    private RunView replay(long runId, Instant simStart, long seed, double traffic, Policy policy, String configHash, EdRules rules) {
         if (!config.hash().equals(configHash)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This test day was played with older rules (config %s, now %s), "
                     .formatted(configHash, config.hash()) + "so it cannot be replayed exactly. Run the comparison again to see it.");
         }
-        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy).runToEnd();
+        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy, rules).runToEnd();
         return new RunView(runId, false, sim.records(), sim.now(), clock(simStart), List.of(), List.of(), true);
     }
 
-    private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, Instant simStart,
-                           String status, String user) {
+    private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, EdRules rules,
+                           Instant simStart, String status, String user) {
         return jdbc.queryForObject("""
                 insert into ed_runs (mode, comparison_id, seed, traffic, diagnostics_policy, advisor_mode, config_version,
-                    config_hash, sim_started_at, sim_now, horizon_minutes, status, created_by)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning id""", Long.class,
+                    config_hash, sim_started_at, sim_now, horizon_minutes, status, created_by, rules)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) returning id""", Long.class,
                 mode, comparisonId, seed, traffic, policy.diagnostics().name(), policy.advisor().name(), config.version(),
-                config.hash(), Timestamp.from(simStart), Timestamp.from(simStart), config.clock().horizonMinutes(), status, user);
+                config.hash(), Timestamp.from(simStart), Timestamp.from(simStart), config.clock().horizonMinutes(), status, user,
+                rulesJson(rules));
+    }
+
+    // ------------------------------------------------------------------ the AI engine's rules
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private java.util.function.Supplier<EdRules> rulesSource;
+
+    /** Where the rules in force come from (the approved rule changes); defaults from the config until set. */
+    public void setRulesSource(java.util.function.Supplier<EdRules> source) {
+        this.rulesSource = source;
+    }
+
+    /** The AI engine's rules in force now: new days use them. */
+    public EdRules currentRules() {
+        return rulesSource == null ? EdRules.defaults(config) : rulesSource.get();
+    }
+
+    static String rulesJson(EdRules rules) {
+        try {
+            return rules == null ? null : JSON.writeValueAsString(rules.values());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The rules a stored run was played with (older runs, before rules were stored, used the defaults). */
+    EdRules rulesFrom(String json) {
+        EdRules rules = EdRules.defaults(config);
+        if (json == null || json.isBlank()) return rules;
+        try {
+            Map<String, Object> m = JSON.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+            for (var e : m.entrySet()) {
+                if (EdRules.knob(e.getKey()).isPresent() && e.getValue() instanceof Number n) rules = rules.with(e.getKey(), n.doubleValue());
+            }
+            return rules;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return rules;
+        }
     }
 
     // ------------------------------------------------------------------ helpers

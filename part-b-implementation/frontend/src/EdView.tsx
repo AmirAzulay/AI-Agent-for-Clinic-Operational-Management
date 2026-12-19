@@ -4,7 +4,7 @@ import { Stat as StatCard } from './common'
 import {
   edApi, minutes, policyLabel, RUN_A_ABOUT, RUN_A_NAME, RUN_A_POLICY, RUN_B_ABOUT, RUN_B_NAME, RUN_B_POLICY, runName, stat, TRAFFIC_WORD,
   type ComparisonReport, type EdEvent, type EdStatus, type Flow, type Journey,
-  type AgentStatus, type ComparisonScenario, type Policy, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type AgentStatus, type RuleProposal, type RulesView, type ComparisonScenario, type Policy, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -141,8 +141,14 @@ export default function EdView({ token, isManager, section, status, reloadStatus
       {error && <p className="error">{error}</p>}
       {section === 'flow' && <FlowView token={token} isManager={isManager} status={status} guard={guard}
                                          reload={reloadStatus} onPatient={openJourney} />}
-      {section === 'ai' && status?.runId && status.mirrorRunId && (
-        <AgentDay token={token} status={status} running={!!status.running} isManager={isManager} guard={guard} onPatient={openJourney} />
+      {section === 'ai' && (
+        <div className="columns agent-roles">
+          <RulesPanel token={token} isManager={isManager} guard={guard} />
+          {status?.runId && status.mirrorRunId
+            ? <AgentDay token={token} status={status} running={!!status.running} isManager={isManager} guard={guard} onPatient={openJourney} />
+            : <section className="card agent-day" aria-label="AI advisor"><h2>AI advisor</h2>
+                <p className="muted">Start a day: during it the advisor watches the {RUN_B_NAME} and writes suggestions here. It never acts.</p></section>}
+        </div>
       )}
       {section === 'ai' && (status?.runId
         ? <FlowPanel key={`ai-${status.mirrorRunId ?? status.runId}`} token={token} runId={status.mirrorRunId ?? status.runId} side="B" view="ai"
@@ -297,8 +303,9 @@ function AgentPanel({ token, isManager, guard }: { token: string; isManager: boo
   }, [load])
   if (!agent) return null
   async function turn(on: boolean) {
-    if (on && !window.confirm(`Turn on the AI agent (${agent!.model}) for this day?\n\nIt plays its own copy of the day (same patients) and acts `
-      + `on it. It calls the Claude API, which COSTS MONEY on the server's API key. It wakes when a queue forms, a patient waits long `
+    if (on && !window.confirm(`Turn on the AI agent (${agent!.model}) for this day?\n\n` + (agent!.mode === 'ACTOR'
+      ? 'It plays its own copy of the day (same patients) and acts on it. '
+      : 'It advises: it watches the AI-improved day and writes suggestions, and never acts. ') + `It calls an AI model API (Claude or Gemini), which COSTS MONEY on the server's API key. It wakes when a queue forms, a patient waits long `
       + `for a doctor, or every hour, at most ${agent!.maxWakes} times, and stops at $${agent!.runCapUsd.toFixed(2)} for this day and `
       + `$${agent!.dayCapUsd.toFixed(2)} a calendar day.`)) return
     setBusy(true)
@@ -336,7 +343,7 @@ function wakeParts(detail: string) {
 }
 
 /**
- * The AI agent (Claude): its own day, the same patients and rules as the AI-improved day plus the agent,
+ * The AI agent: its own day, the same patients and rules as the AI-improved day plus the agent,
  * the difference it made so far, and every wake and action with its reason.
  */
 function AgentDay({ token, status, running, isManager, guard, onPatient }: {
@@ -348,12 +355,16 @@ function AgentDay({ token, status, running, isManager, guard, onPatient }: {
   const [events, setEvents] = useState<EdEvent[]>([])
   const [all, setAll] = useState(false)
   const agentRun = status.agentRunId
+  // The advisor writes on the AI-improved day itself; an acting agent (ED_AGENT_MODE=ACTOR) on its own copy of it.
+  const eventRun = agentRun ?? status.mirrorRunId
   const load = useCallback(() => {
-    if (!agentRun || !status.mirrorRunId) return
-    guard(() => edApi.metrics(token, status.mirrorRunId!)).then((m) => m && setB(m))
-    guard(() => edApi.metrics(token, agentRun)).then((m) => m && setC(m))
-    guard(() => edApi.events(token, agentRun, AGENT_EVENT_TYPES, 500)).then((e) => e && setEvents(e.filter((x) => x.actor === 'AGENT')))
-  }, [guard, token, agentRun, status.mirrorRunId])
+    if (!eventRun) return
+    if (agentRun && status.mirrorRunId) {
+      guard(() => edApi.metrics(token, status.mirrorRunId!)).then((m) => m && setB(m))
+      guard(() => edApi.metrics(token, agentRun)).then((m) => m && setC(m))
+    }
+    guard(() => edApi.events(token, eventRun, AGENT_EVENT_TYPES, 500)).then((e) => e && setEvents(e.filter((x) => x.actor === 'AGENT')))
+  }, [guard, token, agentRun, eventRun, status.mirrorRunId])
   useEffect(() => {
     load()
     if (!running) return
@@ -373,15 +384,46 @@ function AgentDay({ token, status, running, isManager, guard, onPatient }: {
   const acted = events.filter((e) => e.type === 'ACTION_EXECUTED').length
   const refused = events.filter((e) => e.type === 'ACTION_REJECTED').length
   const wakes = events.filter((e) => e.type === 'AGENT_WAKE').length
+  const suggestions = events.filter((e) => e.type === 'SUGGESTION')
+
+  if (!agentRun) {
+    const newestTips = [...suggestions].reverse()
+    const tips = all ? newestTips : newestTips.slice(0, 8)
+    return (
+      <section className="card agent-day" aria-label="AI advisor">
+        <h2>AI advisor <span className="muted small">watches the {RUN_B_NAME} and suggests. It never acts, so it cannot make the day worse</span></h2>
+        {running && <AgentPanel token={token} isManager={isManager} guard={guard} />}
+        {wakes === 0 ? (
+          <p className="muted small">It has not run on this day. It wakes when a queue forms, a patient waits long for a doctor, or every hour.
+            To have it run on every new day, set ED_AGENT_LLM_ENABLED=true and the model's key (GEMINI_API_KEY with
+            ED_AGENT_MODEL=gemini-3.1-flash-lite, or ANTHROPIC_API_KEY) in .env and restart the app. Its cost is capped per day.</p>
+        ) : (
+          <>
+            <h3 className="spaced">Suggestions for the manager <span className="muted small">looked {wakes} time{wakes === 1 ? '' : 's'}
+              · {suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'} · newest first</span></h3>
+            {tips.length === 0 ? <p className="muted">Nothing stood out yet.</p> : (
+              <ol className="decisions agent-log">
+                {tips.map((e, i) => (
+                  <li key={`${e.minute}-${i}`} className="decision type-suggestion">
+                    <span className="feed-time">{clockOf(status, e.minute)}</span>
+                    <span className="badge">Suggests</span>
+                    <span>{(e.detail ?? '').replace(/^AI agent[^:]*:\s*/, '')}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {newestTips.length > 8 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show only the latest' : `Show all ${newestTips.length}`}</button>}
+          </>
+        )}
+      </section>
+    )
+  }
 
   return (
     <section className="card agent-day" aria-label="AI agent">
-      <h2>AI agent (Claude) <span className="muted small">its own copy of the day, the same patients and rules plus the agent</span></h2>
+      <h2>AI agent (acting) <span className="muted small">its own copy of the day, the same patients and rules plus the agent</span></h2>
       {running && <AgentPanel token={token} isManager={isManager} guard={guard} />}
-      {!agentRun ? (
-        <p className="muted small">The agent has not run on this day. To let it run by itself on every new day, set
-          ANTHROPIC_API_KEY and ED_AGENT_LLM_ENABLED=true in .env and restart the app. Its cost is capped per day.</p>
-      ) : (
+      {(
         <>
           <h3 className="spaced">What it changed so far <span className="muted small">{RUN_B_NAME} vs the same day with the agent</span></h3>
           {rows.length === 0 ? <p className="muted">Loading…</p> : (
@@ -422,6 +464,144 @@ function AgentDay({ token, status, running, isManager, guard, onPatient }: {
           {newest.length > 8 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show only the latest' : `Show all ${newest.length}`}</button>}
         </>
       )}
+    </section>
+  )
+}
+
+const VERDICT: Record<RuleProposal['verdict'], string> = {
+  BETTER: 'better: fewer walk-outs or more completed, nothing worse', WORSE: 'worse', MIXED: 'mixed: one measure better, one worse',
+  SAME: 'no difference',
+}
+
+function ruleValue(v: number, key: string) {
+  return key === 'dischargeFirst' ? (v >= 1 ? 'on' : 'off') : key === 'nearWalkoutShare' ? `${Math.round(v * 100)}%` : String(v)
+}
+
+/**
+ * The AI engine's rules now, and the AI agent as rule designer: after a day it proposes one change, the app tests it
+ * on many days with the same patients (no model calls), and a manager approves or rejects it.
+ */
+function RulesPanel({ token, isManager, guard }: { token: string; isManager: boolean; guard: Guard }) {
+  const [view, setView] = useState<RulesView | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [setting, setSetting] = useState('')
+  const [value, setValue] = useState('')
+  const [why, setWhy] = useState('')
+  const [allProposals, setAllProposals] = useState(false)
+  const load = useCallback(() => { guard(() => edApi.rules(token)).then((v) => v && setView(v)) }, [guard, token])
+  useEffect(() => { load() }, [load])
+  if (!view) return <section className="card rules-card"><h2>AI engine rules</h2><p className="muted">Loading…</p></section>
+
+  async function run<T>(label: string, action: () => Promise<T>, done: (r: T) => void) {
+    setBusy(label)
+    setNote(null)
+    const r = await guard(action)
+    if (r !== undefined) done(r)
+    setBusy(null)
+    load()
+  }
+  const chosen = view.rules.find((r) => r.key === setting)
+  const shown = allProposals ? view.proposals : view.proposals.slice(0, 5)
+  const pending = view.proposals.filter((p) => p.status === 'TESTED').length
+
+  return (
+    <section className="card rules-card" aria-label="AI engine rules">
+      <h2>AI engine rules <span className="muted small">what the {RUN_B_NAME} does by itself. {RUN_A_NAME} has none of them</span></h2>
+      <table className="table rules-table">
+        <thead><tr><th>Rule</th><th>Setting</th><th className="num">Now</th><th className="num">Default</th></tr></thead>
+        <tbody>
+          <tr><td>Smart test order</td><td className="small">The patient goes to the free test (lab or X-ray) that finishes soonest</td>
+            <td className="num">always</td><td className="num">—</td></tr>
+          <tr><td>Triage nurses kept free</td><td className="small">Routine nursing goes first to the nurse who cannot triage (RN-3)</td>
+            <td className="num">always</td><td className="num">—</td></tr>
+          {view.rules.map((r) => (
+            <tr key={r.key} className={r.value !== r.defaultValue ? 'rule-changed' : ''} title={r.description}>
+              <td>{r.rule}</td><td className="small">{r.label}</td>
+              <td className="num"><strong>{ruleValue(r.value, r.key)}</strong>{r.value !== r.defaultValue && <span className="badge">changed</span>}</td>
+              <td className="num">{ruleValue(r.defaultValue, r.key)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">The on-call doctor also needs an overflow room free and is released after 30 quiet minutes and at least 2 hours.
+        Hover a row for what it does.</p>
+
+      <h3 className="spaced">AI rule designer <span className="muted small">proposes one change from a finished day; the app tests it on
+        {' '}{view.testDays} days × {view.testTraffic.length} traffic levels with the same patients, no AI calls; you decide</span></h3>
+      {isManager && (
+        <div className="ed-run-buttons">
+          <button className="primary" disabled={!!busy || !view.designerAvailable || !view.lastAiDay}
+                  title={!view.designerAvailable ? view.designerUnavailableReason ?? '' : !view.lastAiDay ? 'Play a day to the end first' : ''}
+                  onClick={() => run('design', () => edApi.designRule(token), (r) => setNote(r.proposal
+                    ? `The AI agent proposed: ${r.proposal.rule}, ${ruleValue(r.proposal.oldValue, r.proposal.setting)} → `
+                      + `${ruleValue(r.proposal.newValue, r.proposal.setting)}. Tested: ${VERDICT[r.proposal.verdict]}. Cost $${r.costUsd.toFixed(4)}.`
+                    : `No proposal: ${r.note}`))}>
+            {busy === 'design' ? 'The AI agent is reading the day and testing…' : `Ask the AI agent for a rule change (${view.model ?? 'model'})`}
+          </button>
+          <span className="muted small">{!view.designerAvailable ? view.designerUnavailableReason
+            : view.lastAiDay ? `reads the last finished day (run ${view.lastAiDay}) · one or two AI calls, within the daily cap`
+            : 'play a day to the end first'}</span>
+        </div>
+      )}
+      {note && <p className="notice">{note}</p>}
+      {isManager && (
+        <details className="more">
+          <summary>Propose a change yourself</summary>
+          <div className="form-row rule-form">
+            <label>Setting
+              <select value={setting} onChange={(e) => { setSetting(e.target.value); setValue('') }}>
+                <option value="">choose…</option>
+                {view.rules.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              </select>
+            </label>
+            <label>New value {chosen && <span className="muted small">({chosen.min}–{chosen.max})</span>}
+              <input type="number" value={value} min={chosen?.min} max={chosen?.max} step={chosen?.step} onChange={(e) => setValue(e.target.value)} />
+            </label>
+            <label>Why <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="what you saw on the day" /></label>
+            <button disabled={!!busy || !setting || value === '' || why.trim().length < 10}
+                    onClick={() => run('propose', () => edApi.proposeRule(token, setting, Number(value), why),
+                      (p) => { setNote(`Tested: ${p.result.summary}`); setWhy('') })}>
+              {busy === 'propose' ? 'Testing…' : 'Test it'}
+            </button>
+          </div>
+        </details>
+      )}
+      {view.proposals.length === 0 ? <p className="muted small">No proposals yet.</p> : (
+        <ol className="decisions proposals">
+          {shown.map((p) => (
+            <li key={p.id} className={`proposal status-${p.status.toLowerCase()}`}>
+              <div>
+                <span className={`badge verdict-${p.verdict.toLowerCase()}`}>{p.verdict.toLowerCase()}</span>{' '}
+                <strong>{p.rule}: {p.label.toLowerCase()} {ruleValue(p.oldValue, p.setting)} → {ruleValue(p.newValue, p.setting)}</strong>
+                <span className="muted small"> · {p.proposedBy.startsWith('AI agent') ? p.proposedBy : `by ${p.proposedBy}`}
+                  {p.basedOnRun ? ` from run ${p.basedOnRun}` : ''} · {p.status === 'TESTED' ? 'waiting for your decision' : p.status.toLowerCase()}
+                  {p.decidedBy ? ` by ${p.decidedBy}` : ''}</span>
+              </div>
+              <div className="small">Why: {p.why}</div>
+              <div className="small">Test, {p.result.days} days at each traffic level: walk-outs <strong>{p.result.now.walkedOut} → {p.result.changed.walkedOut}</strong>,
+                completed <strong>{p.result.now.completed} → {p.result.changed.completed}</strong>, still in the ED at midnight {p.result.now.stillInEd} → {p.result.changed.stillInEd}.
+                <span className="muted"> By traffic: {p.result.levels.map((l) => `${l.traffic}× ${l.now.walkedOut}→${l.changed.walkedOut} walk-outs`).join(', ')}</span>
+              </div>
+              {isManager && p.status === 'TESTED' && (
+                <div className="ed-run-buttons">
+                  <button className={p.verdict === 'BETTER' ? 'primary' : ''} disabled={!!busy}
+                          onClick={() => (p.verdict === 'BETTER' || window.confirm('This change did not test better. Approve it anyway?'))
+                            && run('decide', () => edApi.decideRule(token, p.id, 'approve'), () => setNote('Approved: new days use it.'))}>Approve</button>
+                  <button disabled={!!busy} onClick={() => run('decide', () => edApi.decideRule(token, p.id, 'reject'), () => setNote('Rejected.'))}>Reject</button>
+                </div>
+              )}
+              {isManager && p.status === 'APPROVED' && (
+                <button className="link" disabled={!!busy} onClick={() => run('decide', () => edApi.decideRule(token, p.id, 'undo'),
+                  () => setNote('Undone: the rule is back to what it was without this change.'))}>Undo</button>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {view.proposals.length > 5 && <button className="link" onClick={() => setAllProposals(!allProposals)}>
+        {allProposals ? 'Show only the latest' : `Show all ${view.proposals.length}`}</button>}
+      {pending > 0 && <p className="muted small">{pending} change{pending === 1 ? '' : 's'} waiting for a decision. Approved changes apply to days started after that.</p>}
     </section>
   )
 }
@@ -923,7 +1103,7 @@ function StartPanel({ token, status, busy, act }: {
               <li>The AI engine sees patients close to walking out before less urgent waits (never before levels 1–2)</li>
               <li>The AI engine keeps the triage nurses free: routine nursing goes to the nurse who cannot triage first</li>
               <li>The AI engine pages an on-call doctor to an overflow room when the doctor queue gets long, and escalates to a second</li>
-              <li>The manager and the AI assistant can also act during the day</li>
+              <li>The manager can also act during the day; the AI advisor suggests. Current rule settings: AI engine tab</li>
             </ul>
           </div>
         </div>
