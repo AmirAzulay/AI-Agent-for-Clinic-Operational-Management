@@ -52,6 +52,9 @@ ed:
       # it also needs ANTHROPIC_API_KEY and a manager turning it on per run (capped per run and per day).
       enabled: ${ED_AGENT_LLM_ENABLED:false}
     model: ${ED_AGENT_MODEL:claude-haiku-5-5}
+    # Free run: when the agent is enabled and has a key, every new day starts with it on (its own run C),
+    # with no manager turning it on. The caps per day played and per calendar day still apply.
+    auto-start: ${ED_AGENT_AUTO_START:true}
 
 security:
   jwt:

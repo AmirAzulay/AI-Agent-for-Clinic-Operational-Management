@@ -12,6 +12,8 @@ export interface EdStatus {
   horizonMinute: number; configVersion: string; configHash: string; notice: string
   /** Run A of a mirrored day: its run B. Run B: the run A it mirrors. */
   mirrorRunId: number | null; mirrorOf: number | null; agentUsed: boolean
+  /** Run A of a mirrored day: the AI agent's own day (run C), when the agent ran. */
+  agentRunId: number | null
 }
 
 export interface EdEvent { minute: number; type: string; patientId: string | null; stage: string | null
@@ -23,7 +25,9 @@ export interface StageFlow { stage: string; label: string; area: string; kind: '
   inProgress: number; oldestWaitMinutes: number | null; averageWaitMinutes: number | null; mainReason: string | null }
 export interface ResourceFlow { id: string; name: string; kind: 'STAFF' | 'STATION'; qualifications: string[]; type: string | null
   standby: boolean; state: 'FREE' | 'BUSY' | 'BUSY_THEN_OFF' | 'OFF_SHIFT' | 'CLOSED'; busyWith: string | null; utilisationPercent: number
-  role: string; busyPatient: string | null; busyPatientLevel: number | null; busyStageLabel: string | null }
+  role: string; busyPatient: string | null; busyPatientLevel: number | null; busyStageLabel: string | null
+  /** Different patients this person or room has served so far. */
+  patientsSeen: number }
 export interface Flow { now: Time; horizonMinute: number; finished: boolean; counts: Counts; stages: StageFlow[]
   resources: ResourceFlow[]; bottleneck: { stage: string; label: string; explanation: string } | null
   openExceptions: string[]; decisions: EdEvent[] }
@@ -35,7 +39,7 @@ export interface RunMetrics { counts: Counts; walkoutRate: string; arrivalToTria
   lengthOfStay: Stat; stages: StageStat[]; targets: TargetCheck[]; completedPerHour: number; observedMinutes: number }
 export interface MetricsView { at: Time; live: boolean; notice: string; all: RunMetrics; slices: Record<string, RunMetrics> }
 
-export interface PatientRow { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time
+export interface PatientRow { patientId: string; reason: string | null; priorityLevel: number; outcome: string; arrivedAt: Time
   currentStage: string | null; minutesInEd: number | null; lengthOfStayMinutes: number | null
   /** One plain sentence: the synthetic case (priority, route) and what happened to the patient. */
   story: string | null }
@@ -46,7 +50,7 @@ export interface JourneyStage { stage: string; label: string; area: string; kind
   staffName: string | null; stationName: string | null }
 export interface AreaTime { area: string; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number; stages: number }
 export interface Journey {
-  patientId: string; priorityLevel: number; pathway: string | null; pathwayLabel: string; outcome: string
+  patientId: string; reason: string | null; priorityLevel: number; pathway: string | null; pathwayLabel: string; outcome: string
   arrivedAt: Time; triageStartedAt: Time | null; firstClinicianAt: Time | null; departedAt: Time | null
   arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null
   lengthOfStayMinutes: number | null; minutesInEdSoFar: number; currentStage: string | null
@@ -70,7 +74,7 @@ export interface ComparisonReport { configVersion: string; configHash: string; s
 export interface StoredComparison { id: number; createdAt: string; createdBy: string; runsStored: boolean; runIds: number[]; report: ComparisonReport }
 export interface ListedComparison { id: number; createdAt: string; createdBy: string; request: Record<string, unknown> }
 
-export interface PatientTotals { patientId: string; priorityLevel: number; outcome: string; arrivedAt: Time; departedAt: Time | null
+export interface PatientTotals { patientId: string; reason: string | null; priorityLevel: number; outcome: string; arrivedAt: Time; departedAt: Time | null
   timeInEdMinutes: number; stillInEd: boolean; waitMinutes: number; serviceMinutes: number; resultOrBedMinutes: number
   arrivalToTriageMinutes: number | null; arrivalToFirstClinicianMinutes: number | null; currentStage: string | null
   story: string | null }
@@ -125,6 +129,8 @@ export const edApi = {
   agent: (t: string) => request<AgentStatus>('/api/ed/agent', {}, t),
   setAgent: (t: string, on: boolean, confirmCost: boolean) =>
     request<AgentStatus>('/api/ed/agent', { method: 'PUT', body: JSON.stringify({ on, confirmCost }) }, t),
+  events: (t: string, runId: number, types: string[], limit = 2000) =>
+    request<EdEvent[]>(`/api/ed/runs/${runId}/events?${types.map((x) => `type=${x}`).join('&')}&limit=${limit}`, {}, t),
   flow: (t: string, runId: number) => request<Flow>(`/api/ed/runs/${runId}/flow`, {}, t),
   metrics: (t: string, runId: number) => request<MetricsView>(`/api/ed/runs/${runId}/metrics`, {}, t),
   patients: (t: string, runId: number, q = '') => request<PatientRow[]>(`/api/ed/runs/${runId}/patients?q=${encodeURIComponent(q)}`, {}, t),
@@ -158,11 +164,15 @@ export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
 
 /** The two days of a comparison, in plain words. */
 export const RUN_A_NAME = "Today's process"
-export const RUN_B_NAME = 'Smarter test order'
-export const RUN_A_ABOUT = 'the ED as it works today: a patient does the lab test, then the X-ray; nobody steps in.'
-export const RUN_B_ABOUT = 'the same patients, but each one goes to whichever test is free first; the manager and the AI assistant can act here.'
+export const RUN_B_NAME = 'AI-improved day'
+export const RUN_A_ABOUT = 'Lab, then X-ray. Strict priority order. Nobody steps in.'
+export const RUN_B_ABOUT = 'Same patients. Smart test order, opens X-ray room 2 when needed, sees patients about to walk out sooner, keeps triage nurses free, pages on-call doctors.'
 
-const TRAFFIC_WORD: Record<string, string> = { '1': 'normal day', '1.4': 'busy day', '1.8': 'very busy day' }
+/** The fixed settings of a mirrored day: today's process is never improved; the AI-improved day has everything on. */
+export const RUN_A_POLICY = { diagnostics: 'SEQUENTIAL', advisor: 'OFF' } as const
+export const RUN_B_POLICY = { diagnostics: 'SMART', advisor: 'AUTO' } as const
+
+export const TRAFFIC_WORD: Record<string, string> = { '1': 'normal day', '1.4': 'busy day', '1.8': 'very busy day' }
 
 /**
  * A run's name from what it is: its role in a mirrored day (Regular day / Smart ED), else its policy;
@@ -177,11 +187,11 @@ export function runName(r: { mode?: string; comparisonId?: number | null; seed: 
     + (p.advisor === 'OFF' ? '' : p.advisor === 'AUTO' ? ' + automatic rule' : ' + suggestions')) : 'Run'
   let base = r.mirrorRunId ? RUN_A_NAME : r.mirrorOf ? RUN_B_NAME : short
   if (r.mirrorRunId && p && (p.diagnostics !== 'SEQUENTIAL' || p.advisor !== 'OFF')) base += ` (${short})`
-  if (r.mirrorOf && p && (p.diagnostics !== 'SMART' || p.advisor !== 'OFF')) base += ` (${short})`
+  if (r.mirrorOf && p && (p.diagnostics !== RUN_B_POLICY.diagnostics || p.advisor !== RUN_B_POLICY.advisor)) base += ` (${short})`
   if (r.agentUsed) base += ' + AI assistant'
   const traffic = r.traffic == null ? '' : ` · ${TRAFFIC_WORD[String(r.traffic)] ?? `${r.traffic}×`}`
   const prefix = r.mode === 'BATCH' && r.comparisonId ? `Test run (comparison ${r.comparisonId}) · ` : ''
-  return `${prefix}${base}${traffic} · day #${r.seed}`
+  return `${prefix}${base}${traffic}`
 }
 
 /** For run pickers: the name, then the id and status so repeats can be told apart. */

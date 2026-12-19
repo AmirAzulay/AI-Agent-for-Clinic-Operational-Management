@@ -74,6 +74,8 @@ public class EdService {
     public static final double AGENT_DAY_CAP_USD = 0.50;
     public static final int AGENT_MAX_WAKES = 20;
     public static final int AGENT_MIN_GAP_MINUTES = 45;
+    /** In a free run the agent also looks every hour, even when nothing triggered it. */
+    public static final int AGENT_CHECK_EVERY_MINUTES = 60;
     /** Below this, one more wake could overshoot the cap, so the agent stops instead. */
     static final double AGENT_MIN_WAKE_BUDGET_USD = 0.002;
 
@@ -83,6 +85,13 @@ public class EdService {
         /** Run B: the same day (same patients) under another policy, advanced in lockstep with A. */
         Long mirrorRunId;
         EdSimulator mirror;
+        /**
+         * Run C: the AI agent's day. The same patients and rules as run B, plus the agent, so B vs C shows
+         * what the agent itself adds. Made when the agent is turned on, caught up to B's minute (the
+         * simulation is deterministic, so until then it is identical to B).
+         */
+        Long agentRunId;
+        EdSimulator agentSim;
         Instant simStart;
         double speed;
         boolean autoTick;
@@ -97,6 +106,20 @@ public class EdService {
         int agentLastWake = -AGENT_MIN_GAP_MINUTES;
         double agentCost;
         String agentNote;
+        /** How many of the acting run's events have been offered to the pager. */
+        int pagerCursor;
+    }
+
+    /**
+     * Free run: when the agent can run on this server, every new mirrored day starts with it on, in
+     * its own day (run C), without a manager turning it on. The spending caps still apply.
+     */
+    @org.springframework.beans.factory.annotation.Value("${ed.agent.auto-start:false}")
+    private boolean agentAutoStart;
+
+    /** Tests: turn free run on or off. */
+    public void setAgentAutoStart(boolean on) {
+        this.agentAutoStart = on;
     }
 
     /** Installed by the agent component at startup; null in a server without it. */
@@ -114,6 +137,14 @@ public class EdService {
         this.clock = clock;
     }
 
+    private EdPager pager = (runId, clock, event) -> { };
+
+    /** The on-call pager (see {@link EdPager}); set by Spring, a no-op until then. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPager(EdPager pager) {
+        if (pager != null) this.pager = pager;
+    }
+
     public EdConfig config() {
         return config;
     }
@@ -121,7 +152,7 @@ public class EdService {
     @EventListener(ApplicationReadyEvent.class)
     public void closeInterruptedRuns() {
         int closed = jdbc.update("update ed_runs set status = 'INTERRUPTED', stopped_at = now() where status = 'RUNNING'");
-        if (closed > 0) log.warn("{} ED run(s) were still running at startup; marked INTERRUPTED", closed);
+        if (closed > 0) log.warn("{} ED run(s) were still running at startup, marked INTERRUPTED", closed);
     }
 
     // ------------------------------------------------------------------ live runs
@@ -136,13 +167,13 @@ public class EdService {
     public record RunStatus(Long runId, boolean live, boolean running, String status, Long seed, Double traffic,
                             Policy policy, Double speed, EdViews.Time now, String simDate, int horizonMinute,
                             String configVersion, String configHash, String notice, Long mirrorRunId, Long mirrorOf,
-                            boolean agentUsed) {
+                            boolean agentUsed, Long agentRunId) {
     }
 
     public RunStatus start(StartRequest request, String user) {
         lock.lock();
         try {
-            if (live != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "An ED run is already going; stop it first");
+            if (live != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "An ED run is already going, stop it first");
             long seed = request.seed() != null ? request.seed() : new Random().nextLong(1, 10_000_000);
             double traffic = request.traffic() != null ? request.traffic() : 1.0;
             if (traffic < 0.5 || traffic > 3.0) throw bad("traffic must be between 0.5 and 3.0");
@@ -166,6 +197,10 @@ public class EdService {
                 log.info("ED run {} mirrors run {} (same patients) with policy {}", l.mirrorRunId, runId, request.mirror());
             }
             live = l;
+            if (agentAutoStart && l.mirror != null && agent != null && agent.unavailableReason().isEmpty()
+                    && agentCostToday() < AGENT_DAY_CAP_USD - AGENT_MIN_WAKE_BUDGET_USD) {
+                turnAgentOn(l, "free run");
+            }
             if (l.autoTick) {
                 l.lastBeat = clock.instant();
                 l.scheduled = scheduler.scheduleAtFixedRate(this::heartbeat, HEARTBEAT);
@@ -278,7 +313,7 @@ public class EdService {
             if (finished(l)) finish(l, "COMPLETED");
             else maybeWakeAgent(l, false);
         } catch (RuntimeException e) {
-            log.error("ED heartbeat failed; stopping the run", e);
+            log.error("ED heartbeat failed, stopping the run", e);
             if (live != null) finish(live, "STOPPED");
         } finally {
             lock.unlock();
@@ -295,7 +330,7 @@ public class EdService {
         Long last = jdbc.query("select id from ed_runs where mode = 'LIVE' and mirror_of is null order by id desc limit 1",
                 rs -> rs.next() ? rs.getLong(1) : null);
         return last == null ? new RunStatus(null, false, false, null, null, null, null, null, null, null,
-                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null, false) : runStatus(last);
+                config.clock().horizonMinutes(), config.version(), config.hash(), config.notice(), null, null, false, null) : runStatus(last);
     }
 
     // ------------------------------------------------------------------ the AI agent
@@ -335,18 +370,34 @@ public class EdService {
                 if (agentCostToday() >= AGENT_DAY_CAP_USD - AGENT_MIN_WAKE_BUDGET_USD)
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Today's AI agent spending cap of $%.2f is reached"
                             .formatted(AGENT_DAY_CAP_USD));
-                jdbc.update("update ed_runs set agent_enabled_by = ? where id = ?", user, actingId(l));
-                l.agentNote = "Turned on by " + user + " at " + clock(l.simStart).apply(l.sim.now());
+                turnAgentOn(l, user);
             } else {
+                l.agentOn = false;
                 l.agentNote = "Turned off by " + user + " at " + clock(l.simStart).apply(l.sim.now());
             }
-            l.agentOn = on;
-            if (on) l.agentUsed = true;
             log.info("ED agent {} for run {} by {}", on ? "on" : "off", actingId(l), user);
         } finally {
             lock.unlock();
         }
         return agentStatus();
+    }
+
+    /** Turns the agent on, making its own day (run C) first when the day is mirrored. Lock held. */
+    private void turnAgentOn(Live l, String by) {
+        if (l.mirror != null && l.agentSim == null) {
+            l.agentSim = new EdSimulator(config, l.mirror.inputs(), l.mirror.policy());
+            l.agentSim.advanceTo(l.mirror.now());
+            l.agentRunId = insertRun("LIVE", null, l.mirror.inputs().seed(), l.mirror.inputs().traffic(), l.mirror.policy(),
+                    l.simStart, "RUNNING", by);
+            jdbc.update("update ed_runs set mirror_of = ? where id = ?", l.runId, l.agentRunId);
+            l.pagerCursor = l.agentSim.eventsFrom(0).size();
+            log.info("ED run {} is the AI agent's day: run {} plus the agent", l.agentRunId, l.mirrorRunId);
+        }
+        jdbc.update("update ed_runs set agent_enabled_by = ? where id = ?", by, actingId(l));
+        l.agentNote = (by.equals("free run") ? "Running on its own (free run)" : "Turned on by " + by) + " at "
+                + clock(l.simStart).apply(l.sim.now());
+        l.agentOn = true;
+        l.agentUsed = true;
     }
 
     /** Wakes the agent when something is worth a look: a queue forming, or someone waiting long for a clinician. */
@@ -355,8 +406,10 @@ public class EdService {
         EdSimulator sim = actingSim(l);
         int now = sim.now();
         if (l.agentWakes >= AGENT_MAX_WAKES || now - l.agentLastWake < AGENT_MIN_GAP_MINUTES) return;
-        String trigger = agentTrigger(sim);
-        if (trigger == null) return;
+        String found = agentTrigger(sim);
+        if (found == null && now - l.agentLastWake >= AGENT_CHECK_EVERY_MINUTES) found = "the regular hourly check";
+        if (found == null) return;
+        String trigger = found;
         double budget = Math.min(AGENT_RUN_CAP_USD - l.agentCost, AGENT_DAY_CAP_USD - agentCostToday());
         if (budget < AGENT_MIN_WAKE_BUDGET_USD) {
             l.agentOn = false;
@@ -388,7 +441,7 @@ public class EdService {
             return agent.wake(runId, trigger, budget);
         } catch (RuntimeException e) {
             log.warn("ED agent wake failed: {}", e.toString());
-            return new EdAgentHook.WakeResult(0, 0, 0, 0, "The agent call failed (" + e.getClass().getSimpleName() + "); nothing was changed");
+            return new EdAgentHook.WakeResult(0, 0, 0, 0, "The agent call failed (" + e.getClass().getSimpleName() + "), nothing was changed");
         }
     }
 
@@ -430,11 +483,11 @@ public class EdService {
     }
 
     private static long actingId(Live l) {
-        return l.mirror != null ? l.mirrorRunId : l.runId;
+        return l.agentSim != null ? l.agentRunId : l.mirror != null ? l.mirrorRunId : l.runId;
     }
 
     private static EdSimulator actingSim(Live l) {
-        return l.mirror != null ? l.mirror : l.sim;
+        return l.agentSim != null ? l.agentSim : l.mirror != null ? l.mirror : l.sim;
     }
 
     private static double round6(double v) {
@@ -461,7 +514,17 @@ public class EdService {
      */
 
     public ActionOutcome openStation(String stationId, String reason, Actor actor) {
-        return act(sim -> sim.openStation(stationId, actor.label(), withName(reason, actor)));
+        return act(actor, sim -> sim.openStation(stationId, actor.label(), withName(reason, actor)));
+    }
+
+    /** The AI agent keeps one person on one stage for a while (run C only). */
+    public ActionOutcome focusStaff(String staffId, String stage, Integer minutes, String reason, Actor actor) {
+        return act(actor, sim -> sim.focusStaff(staffId, stage, minutes, actor.label(), withName(reason, actor)));
+    }
+
+    /** The AI agent pages the next on-call doctor now (run C only). */
+    public ActionOutcome pageOnCall(String reason, Actor actor) {
+        return act(actor, sim -> sim.pageOnCall(actor.label(), withName(reason, actor)));
     }
 
     public ActionOutcome setAvailability(String resourceId, boolean available, String reason, Actor actor) {
@@ -469,29 +532,33 @@ public class EdService {
         try {
             if (live != null && live.mirror != null) {
                 live.sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor));
+                if (live.agentSim != null) live.agentSim.setAvailability(resourceId, available, actor.label(), withName(reason, actor));
             }
-            return act(sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
+            return act(new Actor("MANAGER", null), sim -> sim.setAvailability(resourceId, available, actor.label(), withName(reason, actor)));
         } finally {
             lock.unlock();
         }
     }
 
     public ActionOutcome routePatient(String patientId, String stage, String reason, Actor actor) {
-        return act(sim -> sim.routePatient(patientId, stage, actor.label(), withName(reason, actor)));
+        return act(actor, sim -> sim.routePatient(patientId, stage, actor.label(), withName(reason, actor)));
     }
 
     public ActionOutcome suggest(String text, Actor actor) {
-        return act(sim -> sim.suggest(actor.label(), withName(text, actor)));
+        return act(actor, sim -> sim.suggest(actor.label(), withName(text, actor)));
     }
 
-    private ActionOutcome act(java.util.function.Function<EdSimulator, EdSimulator.ActionResult> action) {
+    /** The AI agent acts on its own day (run C) when there is one, everyone else on run B (else the live run). */
+    private ActionOutcome act(Actor actor, java.util.function.Function<EdSimulator, EdSimulator.ActionResult> action) {
         lock.lock();
         try {
             if (live == null) return new ActionOutcome(false, "no ED run is in progress", null, null);
-            EdSimulator target = live.mirror != null ? live.mirror : live.sim;
+            boolean agentDay = "AGENT".equals(actor.kind()) && live.agentSim != null;
+            EdSimulator target = agentDay ? live.agentSim : live.mirror != null ? live.mirror : live.sim;
+            long targetId = agentDay ? live.agentRunId : live.mirror != null ? live.mirrorRunId : live.runId;
             EdSimulator.ActionResult result = action.apply(target);
             int now = target.now();
-            return new ActionOutcome(result.executed(), result.message(), live.mirror != null ? live.mirrorRunId : live.runId,
+            return new ActionOutcome(result.executed(), result.message(), targetId,
                     new EdViews.Time(now, clock(live.simStart).apply(now)));
         } finally {
             lock.unlock();
@@ -501,6 +568,19 @@ public class EdService {
     private static String withName(String text, Actor actor) {
         if (text == null) return null;
         return actor.name() == null || text.strip().length() < 10 ? text : text.strip() + " [" + actor.name() + "]";
+    }
+
+    /** On-call doctors and staff kept on one stage in a live run, for the agent's picture of the state. */
+    public List<String> agentFacts(long runId) {
+        lock.lock();
+        try {
+            if (live == null) return List.of();
+            EdSimulator sim = Objects.equals(live.agentRunId, runId) ? live.agentSim
+                    : Objects.equals(live.mirrorRunId, runId) ? live.mirror : live.runId == runId ? live.sim : null;
+            return sim == null ? List.of() : sim.agentFacts();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** The live simulated time, for logging agent actions; null if no run is going. */
@@ -523,8 +603,9 @@ public class EdService {
     public Optional<RunView> view(long runId) {
         lock.lock();
         try {
-            if (live != null && (live.runId == runId || Objects.equals(live.mirrorRunId, runId))) {
-                EdSimulator sim = live.runId == runId ? live.sim : live.mirror;
+            if (live != null && (live.runId == runId || Objects.equals(live.mirrorRunId, runId)
+                    || Objects.equals(live.agentRunId, runId))) {
+                EdSimulator sim = live.runId == runId ? live.sim : Objects.equals(live.mirrorRunId, runId) ? live.mirror : live.agentSim;
                 return Optional.of(new RunView(runId, true, sim.records(), sim.now(), clock(live.simStart),
                         sim.resources(), sim.openExceptions(), sim.finished()));
             }
@@ -544,6 +625,7 @@ public class EdService {
             Map<String, java.util.function.Predicate<PatientRecord>> slices = new LinkedHashMap<>();
             slices.put("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway()));
             slices.put("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway()));
+            slices.put("Route: X-ray only", p -> EdInputs.XRAY_ONLY.equals(p.pathway()));
             slices.put("Priority levels 1–2", p -> p.level() <= 2);
             slices.put("Priority level 3", p -> p.level() == 3);
             slices.put("Priority levels 4–5", p -> p.level() >= 4);
@@ -558,7 +640,7 @@ public class EdService {
     public Optional<Long> actingRunId() {
         lock.lock();
         try {
-            if (live != null) return Optional.of(live.mirror != null ? live.mirrorRunId : live.runId);
+            if (live != null) return Optional.of(actingId(live));
         } finally {
             lock.unlock();
         }
@@ -600,10 +682,15 @@ public class EdService {
         try {
             if (live != null && live.runId == runId) return status(live);
             if (live != null && Objects.equals(live.mirrorRunId, runId)) return mirrorStatus(live);
+            if (live != null && Objects.equals(live.agentRunId, runId))
+                return status(live, live.agentSim, live.agentRunId, null, live.runId);
         } finally {
             lock.unlock();
         }
         Long mirrorRunId = jdbc.query("select id from ed_runs where mirror_of = ? order by id limit 1",
+                rs -> rs.next() ? rs.getLong(1) : null, runId);
+        // Run C, the AI agent's day, is the second run mirroring the same day.
+        Long agentRunId = jdbc.query("select id from ed_runs where mirror_of = ? order by id offset 1 limit 1",
                 rs -> rs.next() ? rs.getLong(1) : null, runId);
         return jdbc.query("select * from ed_runs where id = ?", rs -> {
             if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "ED run " + runId + " not found");
@@ -613,7 +700,7 @@ public class EdService {
                     new Policy(Diagnostics.valueOf(rs.getString("diagnostics_policy")), AdvisorMode.valueOf(rs.getString("advisor_mode"))),
                     null, new EdViews.Time(now, clock(simStart).apply(now)), simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(),
                     rs.getInt("horizon_minutes"), rs.getString("config_version"), rs.getString("config_hash"), config.notice(),
-                    mirrorRunId, (Long) rs.getObject("mirror_of"), rs.getString("agent_enabled_by") != null);
+                    mirrorRunId, (Long) rs.getObject("mirror_of"), rs.getString("agent_enabled_by") != null, agentRunId);
         }, runId);
     }
 
@@ -646,6 +733,7 @@ public class EdService {
         tx.executeWithoutResult(s -> {
             writeRecords(l.runId, l.sim, l.simStart, status);
             if (l.mirror != null) writeRecords(l.mirrorRunId, l.mirror, l.simStart, status);
+            if (l.agentSim != null) writeRecords(l.agentRunId, l.agentSim, l.simStart, status);
         });
         log.info("ED run {} {} at simulated minute {}", l.runId, status.toLowerCase(), l.sim.now());
     }
@@ -654,7 +742,7 @@ public class EdService {
         jdbc.update("update ed_runs set status = ?, sim_now = ?, stopped_at = ? where id = ?", status,
                 ts(simStart, sim.now()), Timestamp.from(clock.instant()), runId);
         if (!sizeGuard.historyWritesAllowed()) {
-            log.warn("ED run {}: history writes are paused by the database size guard; records not stored", runId);
+            log.warn("ED run {}: history writes are paused by the database size guard, records not stored", runId);
             jdbc.update("insert into ed_events (run_id, sim_time, type, actor, detail) values (?, ?, 'NOT_STORED', 'SYSTEM', ?)",
                     runId, ts(simStart, sim.now()), "Records not stored: the database size guard has paused history writes");
             return;
@@ -662,8 +750,8 @@ public class EdService {
         RunRecords r = sim.records();
         jdbc.batchUpdate("""
                 insert into ed_patients (run_id, patient_id, priority_level, pathway, route_revealed, arrived_at,
-                    triage_started_at, first_clinician_at, departed_at, outcome)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", r.patients(), 500, (ps, p) -> {
+                    triage_started_at, first_clinician_at, departed_at, outcome, reason)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", r.patients(), 500, (ps, p) -> {
             ps.setLong(1, runId);
             ps.setString(2, p.patientId());
             ps.setInt(3, p.level());
@@ -674,6 +762,7 @@ public class EdService {
             ps.setTimestamp(8, ts(simStart, p.firstClinicianMinute()));
             ps.setTimestamp(9, ts(simStart, p.departedMinute()));
             ps.setString(10, p.outcome().name());
+            ps.setString(11, p.reason());
         });
         jdbc.batchUpdate("""
                 insert into ed_stage_records (run_id, patient_id, stage, stage_order, status, prerequisites, ready_at,
@@ -725,7 +814,8 @@ public class EdService {
                         rs.getBoolean("route_revealed"), minute(simStart, rs.getTimestamp("arrived_at")),
                         minuteOrNull(simStart, rs.getTimestamp("triage_started_at")),
                         minuteOrNull(simStart, rs.getTimestamp("first_clinician_at")),
-                        minuteOrNull(simStart, rs.getTimestamp("departed_at")), Outcome.valueOf(rs.getString("outcome"))), runId);
+                        minuteOrNull(simStart, rs.getTimestamp("departed_at")), Outcome.valueOf(rs.getString("outcome")),
+                        rs.getString("reason")), runId);
         List<StageRecord> stages = jdbc.query("select * from ed_stage_records where run_id = ? order by id",
                 (rs, i) -> new StageRecord(rs.getString("patient_id"), rs.getString("stage"), rs.getInt("stage_order"),
                         StageStatus.valueOf(rs.getString("status")),
@@ -744,9 +834,8 @@ public class EdService {
     /** Rebuilds a comparison run from its seed: same config, same inputs, same policy, same result. */
     private RunView replay(long runId, Instant simStart, long seed, double traffic, Policy policy, String configHash) {
         if (!config.hash().equals(configHash)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, ("Run %d was simulated with config %s; this server runs "
-                    + "config %s, so it cannot be replayed exactly. Restore that config to open it.")
-                    .formatted(runId, configHash, config.hash()));
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This test day was played with older rules (config %s, now %s), "
+                    .formatted(configHash, config.hash()) + "so it cannot be replayed exactly. Run the comparison again to see it.");
         }
         EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy).runToEnd();
         return new RunView(runId, false, sim.records(), sim.now(), clock(simStart), List.of(), List.of(), true);
@@ -777,16 +866,29 @@ public class EdService {
         return new RunStatus(runId, true, true, "RUNNING", sim.inputs().seed(), sim.inputs().traffic(), sim.policy(),
                 l.speed, new EdViews.Time(now, clock(l.simStart).apply(now)),
                 l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), sim.horizon(), config.version(),
-                config.hash(), config.notice(), mirrorRunId, mirrorOf, sim == actingSim(l) && l.agentUsed);
+                config.hash(), config.notice(), mirrorRunId, mirrorOf, sim == actingSim(l) && l.agentUsed,
+                mirrorOf == null ? l.agentRunId : null);
     }
 
-    private static void advance(Live l, int minute) {
+    private void advance(Live l, int minute) {
         l.sim.advanceTo(minute);
         if (l.mirror != null) l.mirror.advanceTo(minute);
+        if (l.agentSim != null) l.agentSim.advanceTo(minute);
+        EdSimulator acting = actingSim(l);
+        List<EventRecord> fresh = acting.eventsFrom(l.pagerCursor);
+        l.pagerCursor += fresh.size();
+        for (EventRecord e : fresh) {
+            if (!e.type().startsWith("PAGE_")) continue;
+            try {
+                pager.page(actingId(l), clock(l.simStart).apply(e.minute()), e);
+            } catch (RuntimeException ex) {
+                log.warn("ED pager failed for run {}: {}", actingId(l), ex.toString());
+            }
+        }
     }
 
     private static boolean finished(Live l) {
-        return l.sim.finished() && (l.mirror == null || l.mirror.finished());
+        return l.sim.finished() && (l.mirror == null || l.mirror.finished()) && (l.agentSim == null || l.agentSim.finished());
     }
 
     private Live requireLive() {

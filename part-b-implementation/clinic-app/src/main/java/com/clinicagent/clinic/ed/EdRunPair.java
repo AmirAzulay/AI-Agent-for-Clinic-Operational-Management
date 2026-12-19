@@ -70,7 +70,7 @@ public final class EdRunPair {
         List<String> warnings = new ArrayList<>();
         if (!sameInputs) {
             warnings.add("The runs do not have the same patients (different seed, traffic or configuration). Totals can be "
-                    + "compared only loosely, and patients with the same ID are different people; the per-patient table is hidden.");
+                    + "compared only loosely, and patients with the same ID are different people, the per-patient table is hidden.");
         }
         // A run that finished (every patient gone) can end earlier than 24:00 without being unfair.
         if (va.nowMinute() != vb.nowMinute() && !("COMPLETED".equals(sa.status()) && "COMPLETED".equals(sb.status()))) {
@@ -196,7 +196,7 @@ public final class EdRunPair {
     private static Map<String, double[]> duty(EdConfig config, EdService.RunView v) {
         Map<String, String> groupOf = new LinkedHashMap<>();
         Map<String, Integer> since = new LinkedHashMap<>();
-        config.staff().forEach(st -> { groupOf.put(st.id(), st.role()); since.put(st.id(), 0); });
+        config.staff().forEach(st -> { groupOf.put(st.id(), st.role()); since.put(st.id(), st.isOnCall() ? null : 0); });
         config.stations().forEach(st -> { groupOf.put(st.id(), st.type()); since.put(st.id(), st.initiallyOpen() ? 0 : null); });
         Map<String, double[]> minutes = new LinkedHashMap<>();
         groupOf.values().forEach(g -> minutes.putIfAbsent(g, new double[1]));

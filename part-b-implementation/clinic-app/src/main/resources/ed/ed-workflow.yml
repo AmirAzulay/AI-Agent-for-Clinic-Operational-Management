@@ -6,8 +6,8 @@
 # the agent. Change this file, not the code, to change the workflow; the version and a hash of the
 # file are stored with every run so a run can be replayed.
 
-version: ed-demo-1
-notice: Synthetic demonstration workflow. Not clinical guidance; not data from any hospital.
+version: ed-demo-2
+notice: Synthetic demonstration workflow. Not clinical guidance and not data from any hospital.
 
 clock:
   start: "08:00"
@@ -26,10 +26,53 @@ arrivals:
 # patienceMinutes: how long a patient waits for the first clinician before walking out (null = stays).
 levels:
   - { level: 1, share: 0.03, diagnosticsShare: 0.90, admitShare: 0.70, patienceMinutes: null }
-  - { level: 2, share: 0.15, diagnosticsShare: 0.80, admitShare: 0.45, patienceMinutes: null }
-  - { level: 3, share: 0.42, diagnosticsShare: 0.55, admitShare: 0.20, patienceMinutes: { min: 180, max: 300 } }
-  - { level: 4, share: 0.28, diagnosticsShare: 0.20, admitShare: 0.05, patienceMinutes: { min: 90, max: 240 } }
-  - { level: 5, share: 0.12, diagnosticsShare: 0.05, admitShare: 0.00, patienceMinutes: { min: 60, max: 180 } }
+  - { level: 2, share: 0.15, diagnosticsShare: 0.80, xrayOnlyShare: 0.05, admitShare: 0.45, patienceMinutes: null }
+  - { level: 3, share: 0.42, diagnosticsShare: 0.55, xrayOnlyShare: 0.10, admitShare: 0.20, patienceMinutes: { min: 180, max: 300 } }
+  - { level: 4, share: 0.28, diagnosticsShare: 0.20, xrayOnlyShare: 0.30, admitShare: 0.05, patienceMinutes: { min: 90, max: 240 } }
+  - { level: 5, share: 0.12, diagnosticsShare: 0.05, xrayOnlyShare: 0.10, admitShare: 0.00, patienceMinutes: { min: 60, max: 180 } }
+
+# What patients come in with, as said at the door. Each reason fits one priority level and one route:
+# WITH_DIAGNOSTICS = blood test and X-ray (for example a chest X-ray), XRAY_ONLY = an X-ray and no blood
+# test (injuries that may have broken a bone), NO_DIAGNOSTICS = the doctor only.
+# A patient gets one of the reasons listed for their level and route. Synthetic, everyday examples
+# picked to match the route, not clinical rules: a clinician should review them before any real use.
+reasons:
+  - { level: 1, route: WITH_DIAGNOSTICS, text: "Severe difficulty breathing" }
+  - { level: 1, route: WITH_DIAGNOSTICS, text: "Hurt in a serious car crash" }
+  - { level: 1, route: WITH_DIAGNOSTICS, text: "Collapsed at home and hard to wake" }
+  - { level: 1, route: NO_DIAGNOSTICS,   text: "Severe allergic reaction with throat swelling" }
+  - { level: 2, route: WITH_DIAGNOSTICS, text: "Chest pain" }
+  - { level: 2, route: WITH_DIAGNOSTICS, text: "Short of breath and getting worse" }
+  - { level: 2, route: WITH_DIAGNOSTICS, text: "Older person fell at home and has hip pain" }
+  - { level: 2, route: XRAY_ONLY,        text: "Fell from a ladder, arm looks bent out of shape" }
+  - { level: 2, route: NO_DIAGNOSTICS,   text: "Bad asthma attack" }
+  - { level: 2, route: NO_DIAGNOSTICS,   text: "Allergic reaction with swollen lips" }
+  - { level: 3, route: WITH_DIAGNOSTICS, text: "Cough and high fever, possible pneumonia" }
+  - { level: 3, route: WITH_DIAGNOSTICS, text: "Belly pain with vomiting" }
+  - { level: 3, route: WITH_DIAGNOSTICS, text: "Older person weak and confused for two days" }
+  - { level: 3, route: XRAY_ONLY,        text: "Fell on an outstretched hand, wrist swollen and painful" }
+  - { level: 3, route: XRAY_ONLY,        text: "Hurt knee playing sport, cannot put weight on it" }
+  - { level: 3, route: XRAY_ONLY,        text: "Fell and hurt ankle, cannot walk on it" }
+  - { level: 3, route: NO_DIAGNOSTICS,   text: "Bad headache, like their usual migraine" }
+  - { level: 3, route: NO_DIAGNOSTICS,   text: "Vomiting and diarrhoea, still able to drink" }
+  - { level: 3, route: NO_DIAGNOSTICS,   text: "Back pain after lifting, able to walk" }
+  - { level: 4, route: WITH_DIAGNOSTICS, text: "Cough and fever for a week" }
+  - { level: 4, route: WITH_DIAGNOSTICS, text: "Swollen painful knee with fever" }
+  - { level: 4, route: XRAY_ONLY,        text: "Hand injury after a fall, possible broken bone" }
+  - { level: 4, route: XRAY_ONLY,        text: "Finger caught in a door, swollen and bruised" }
+  - { level: 4, route: XRAY_ONLY,        text: "Twisted ankle, painful to walk on" }
+  - { level: 4, route: XRAY_ONLY,        text: "Fell on the shoulder, painful to lift the arm" }
+  - { level: 4, route: NO_DIAGNOSTICS,   text: "Sore throat and fever" }
+  - { level: 4, route: NO_DIAGNOSTICS,   text: "Ear pain" }
+  - { level: 4, route: NO_DIAGNOSTICS,   text: "Small burn on the hand" }
+  - { level: 4, route: NO_DIAGNOSTICS,   text: "Cut that needs stitches" }
+  - { level: 5, route: WITH_DIAGNOSTICS, text: "Cough for three weeks, a smoker" }
+  - { level: 5, route: XRAY_ONLY,        text: "Wrist still painful a week after a fall" }
+  - { level: 5, route: XRAY_ONLY,        text: "Child swallowed a coin, breathing normally" }
+  - { level: 5, route: NO_DIAGNOSTICS,   text: "Cold and runny nose" }
+  - { level: 5, route: NO_DIAGNOSTICS,   text: "Insect bite with mild swelling" }
+  - { level: 5, route: NO_DIAGNOSTICS,   text: "Mild skin rash" }
+  - { level: 5, route: NO_DIAGNOSTICS,   text: "Needs a repeat prescription" }
 
 # Staff and their qualifications. A stage can only be done by someone with its qualification.
 staff:
@@ -38,8 +81,15 @@ staff:
   - { id: RN-1,  name: Daniel Katz,     role: Nurse,              qualifications: [TRIAGE, NURSING] }
   - { id: RN-2,  name: Noa Ben-David,   role: Nurse,              qualifications: [TRIAGE, NURSING] }
   - { id: RN-3,  name: Yael Mizrahi,    role: Nurse,              qualifications: [NURSING] }
+  # Physicians work overlapping 8-hour shifts (morning 08-16 x2, middle 12-20, evening 16-24): 32
+  # physician-hours in all, 3 on duty at the 12:00-16:00 peak. Shift times are in availabilityChanges.
   - { id: MD-1,  name: Dr. Omar Haddad, role: Physician,          qualifications: [PHYSICIAN] }
   - { id: MD-2,  name: Dr. Tamar Shapiro, role: Physician,        qualifications: [PHYSICIAN] }
+  - { id: MD-3,  name: Dr. Ronit Azoulay, role: Physician,        qualifications: [PHYSICIAN] }
+  - { id: MD-4,  name: Dr. Yosef Amar,   role: Physician,         qualifications: [PHYSICIAN] }
+  # On-call physicians (like an Opsgenie rota): off duty until the AI engine pages them (onCall below).
+  - { id: OC-1,  name: Dr. Eli Cohen,    role: Physician,         qualifications: [PHYSICIAN], onCall: true }
+  - { id: OC-2,  name: Dr. Dana Levi,    role: Physician,         qualifications: [PHYSICIAN], onCall: true }
   - { id: RAD-1, name: Eitan Levi,      role: Radiographer,       qualifications: [RADIOGRAPHY] }
   - { id: RAD-2, name: Lina Nasser,     role: Radiographer,       qualifications: [RADIOGRAPHY] }
   - { id: PT-1,  name: Avi Peretz,      role: Porter,             qualifications: [TRANSPORT] }
@@ -50,12 +100,21 @@ stations:
   - { id: EX-1, name: Exam bay 1, type: EXAM_BAY }
   - { id: EX-2, name: Exam bay 2, type: EXAM_BAY }
   - { id: EX-3, name: Exam bay 3, type: EXAM_BAY }
+  - { id: EX-4, name: Exam bay 4 (overflow), type: EXAM_BAY, open: false, standby: true }
+  - { id: EX-5, name: Exam bay 5 (overflow), type: EXAM_BAY, open: false, standby: true }
   - { id: XR-1, name: X-ray room 1, type: XRAY_ROOM }
   - { id: XR-2, name: X-ray room 2 (standby), type: XRAY_ROOM, open: false, standby: true }
 
 # Exogenous availability changes, identical for every policy. A person going off finishes the
 # patient in hand first (no preemption).
 availabilityChanges:
+  - { at: "08:00", resource: MD-3,  available: false, note: middle shift starts at 12:00 }
+  - { at: "08:00", resource: MD-4,  available: false, note: evening shift starts at 16:00 }
+  - { at: "12:00", resource: MD-3,  available: true,  note: middle shift starts }
+  - { at: "16:00", resource: MD-1,  available: false, note: morning shift ends }
+  - { at: "16:00", resource: MD-2,  available: false, note: morning shift ends }
+  - { at: "16:00", resource: MD-4,  available: true,  note: evening shift starts }
+  - { at: "20:00", resource: MD-3,  available: false, note: middle shift ends }
   - { at: "12:00", resource: RN-1,  available: false, note: synthetic break }
   - { at: "12:30", resource: RN-1,  available: true,  note: back from break }
   - { at: "16:00", resource: RAD-2, available: false, note: synthetic end of shift }
@@ -109,12 +168,37 @@ pathways:
       - { stage: BED_WAIT,            revealAt: REASSESSMENT, after: [REASSESSMENT], when: ADMIT }
       - { stage: TRANSFER_TO_WARD,    revealAt: REASSESSMENT, after: [BED_WAIT],     when: ADMIT }
 
+  XRAY_ONLY:
+    label: Assessment with X-ray
+    steps:
+      - { stage: REGISTRATION,        revealAt: ARRIVAL }
+      - { stage: TRIAGE,              revealAt: ARRIVAL, after: [REGISTRATION] }
+      - { stage: VITALS,              revealAt: ARRIVAL, after: [TRIAGE] }
+      - { stage: FIRST_ASSESSMENT,    revealAt: ARRIVAL, after: [VITALS] }
+      - { stage: TRANSFER_TO_IMAGING, revealAt: FIRST_ASSESSMENT, after: [FIRST_ASSESSMENT] }
+      - { stage: IMAGING,             revealAt: FIRST_ASSESSMENT, after: [TRANSFER_TO_IMAGING] }
+      - { stage: IMAGING_REPORT,      revealAt: FIRST_ASSESSMENT, after: [IMAGING] }
+      - { stage: REASSESSMENT,        revealAt: FIRST_ASSESSMENT, after: [IMAGING_REPORT] }
+      - { stage: DISCHARGE,           revealAt: REASSESSMENT, after: [REASSESSMENT] }
+
 parallelGroups:
   DIAGNOSTICS: { label: Lab and imaging, parallelAllowed: true }
 
 # The deterministic advisor watches one constrained resource. When the queue for the stage reaches
 # the trigger it suggests (SUGGEST) or performs (AUTO) the one authorized action: opening the
 # standby station, after the same backend checks an agent's request goes through.
+# Paging on-call doctors (AI-improved day only). All synthetic.
+onCall:
+  stage: FIRST_ASSESSMENT
+  queueTrigger: 4
+  waitTriggerMinutes: 45
+  ackMinutes: 3
+  travelMinutes: 20
+  escalateAfterMinutes: 60
+  quietMinutes: 30
+  minimumMinutes: 120
+  rooms: [EX-4, EX-5]
+
 advisor:
   stage: IMAGING
   stationType: XRAY_ROOM

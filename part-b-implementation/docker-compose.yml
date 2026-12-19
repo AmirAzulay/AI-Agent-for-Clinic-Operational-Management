@@ -30,6 +30,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:-clinic-agent-dev-secret-change-me-0123456789abcdef}
       JWT_TTL: ${JWT_TTL:-8h}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # The ED AI agent (Claude): off unless ED_AGENT_LLM_ENABLED=true and the key above is set in .env.
+      ED_AGENT_LLM_ENABLED: ${ED_AGENT_LLM_ENABLED:-false}
+      ED_AGENT_MODEL: ${ED_AGENT_MODEL:-claude-haiku-5-5}
+      ED_AGENT_AUTO_START: ${ED_AGENT_AUTO_START:-true}
       AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-}
     ports:

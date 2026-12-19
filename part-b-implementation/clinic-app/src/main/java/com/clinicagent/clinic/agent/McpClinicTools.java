@@ -117,7 +117,7 @@ public class McpClinicTools {
             patient's route with its gates met, another station of the group must be ready too, and the \
             request lapses after 30 simulated minutes. It never adds, skips or reorders a required gate.""")
     public ToolResult routeEdPatient(
-            @McpToolParam(description = "Synthetic patient id, e.g. ED-0026") String patientId,
+            @McpToolParam(description = "Synthetic patient id, a number such as 26") String patientId,
             @McpToolParam(description = "Stage code from the patient's journey, e.g. IMAGING or LAB_DRAW") String stage,
             @McpToolParam(description = "Why, citing the queues you saw (at least 10 characters)") String reason) {
         return edTools.routeEdPatient(patientId, stage, reason);
@@ -152,7 +152,7 @@ public class McpClinicTools {
             duration, staff, station and why it waited, time per area and total time in the ED. Read-only.""")
     public ToolResult getEdPatientJourney(
             @McpToolParam(description = "ED run id") Long runId,
-            @McpToolParam(description = "Synthetic patient id, e.g. ED-0026") String patientId) {
+            @McpToolParam(description = "Synthetic patient id, a number such as 26") String patientId) {
         return edTools.getEdPatientJourney(runId, patientId);
     }
 

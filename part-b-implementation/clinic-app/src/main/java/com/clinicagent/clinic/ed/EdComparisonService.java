@@ -37,7 +37,7 @@ public class EdComparisonService {
 
     public Stored compare(EdComparison.Request request, String user) {
         List<String> problems = EdComparison.problems(request);
-        if (!problems.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.join("; ", problems));
+        if (!problems.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.join(", ", problems));
         EdComparison.Result result = EdComparison.run(ed.config(), request);
         Long id = jdbc.queryForObject("insert into ed_comparisons (created_by, request, report) values (?, ?::jsonb, ?::jsonb) returning id",
                 Long.class, user, write(request), write(result.report()));

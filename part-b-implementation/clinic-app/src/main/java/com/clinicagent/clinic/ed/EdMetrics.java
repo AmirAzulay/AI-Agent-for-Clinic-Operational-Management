@@ -127,7 +127,7 @@ public final class EdMetrics {
             }
         }
         String basis = EdConfig.DEPARTURE.equals(t.to())
-                ? "completed visits, plus patients still in the ED past the target; walkouts excluded"
+                ? "completed visits, plus patients still in the ED past the target, walkouts excluded"
                 : "patients who reached the milestone, plus those who waited past the target without reaching it";
         return new TargetCheck(t.name(), t.minutes(), violations, denominator, basis);
     }

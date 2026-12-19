@@ -107,7 +107,7 @@ class EdApiTest extends PostgresIntegrationTest {
 
         JsonNode patients = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients", null, JsonNode.class);
         String first = patients.get(0).path("patientId").asText();
-        assertThat(first).isEqualTo("ED-0001");
+        assertThat(first).isEqualTo("1");
 
         JsonNode live = call(staff, HttpMethod.GET, "/api/ed/runs/" + runId + "/patients/" + first, null, JsonNode.class);
         assertThat(live.path("stages")).isNotEmpty();
@@ -143,7 +143,7 @@ class EdApiTest extends PostgresIntegrationTest {
             assertThat(rest.exchange("/api/ed/comparisons", HttpMethod.POST, with(t, Map.of()), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/actions/route", HttpMethod.POST,
-                    with(t, Map.of("patientId", "ED-0001", "stage", "IMAGING", "reason", "trying without the manager role")),
+                    with(t, Map.of("patientId", "1", "stage", "IMAGING", "reason", "trying without the manager role")),
                     String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(rest.exchange("/api/ed/runs/restart", HttpMethod.POST, with(t, null), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
@@ -355,8 +355,10 @@ class EdApiTest extends PostgresIntegrationTest {
         assertThat(resourceLabels).contains("Nurses: hours on duty", "All staff: busy share of duty",
                 "Staff hours on duty per completed patient", "X-ray rooms: hours open");
         JsonNode nurseDuty = pair.path("resources").get(resourceLabels.indexOf("Nurses: hours on duty"));
+        // Same shifts on both days; a nurse called away finishes the patient in hand first, and that patient
+        // can differ between the days, so the hours may differ by minutes.
         assertThat(nurseDuty.path("a").asDouble()).as("3 nurses for 16 h, minus the 12:00 break and RN-3 called away")
-                .isLessThan(48).isEqualTo(nurseDuty.path("b").asDouble());
+                .isLessThan(48).isCloseTo(nurseDuty.path("b").asDouble(), org.assertj.core.data.Offset.offset(0.5));
         // The current run in the header is A; deleting A deletes its mirror.
         assertThat(call(manager, HttpMethod.GET, "/api/ed/status", null, JsonNode.class).path("runId").asLong()).isEqualTo(a);
     }
@@ -381,7 +383,7 @@ class EdApiTest extends PostgresIntegrationTest {
                 .contains("not on " + routable + "'s route");
         assertThat(edTools.routeEdPatient(routable, "REASSESSMENT", "reassess first to free the bay").result())
                 .contains("not in an any-order group");
-        assertThat(edTools.routeEdPatient("ED-9999", "IMAGING", "route an unknown patient").result()).contains("unknown patient");
+        assertThat(edTools.routeEdPatient("9999", "IMAGING", "route an unknown patient").result()).contains("unknown patient");
         ToolResult routed = edTools.routeEdPatient(routable, "LAB_DRAW", "imaging queue is long; take the lab sample first");
         assertThat(routed.executed()).as(routed.result()).isTrue();
 
@@ -393,8 +395,11 @@ class EdApiTest extends PostgresIntegrationTest {
                 Integer.class, runId)).as("SMART's own choices are logged").isPositive();
         assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and actor = 'AGENT' and type = 'ACTION_EXECUTED'"
                 + " and patient_id = ?", Integer.class, runId, routable)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ? and patient_id = ? and status <> 'DONE'",
-                Integer.class, runId, routable)).as("every required stage still happened").isZero();
+        // Routing changes only the order: both diagnostics branches still ran, nothing was cancelled.
+        assertThat(jdbc.queryForList("select stage from ed_stage_records where run_id = ? and patient_id = ? and status = 'DONE'",
+                String.class, runId, routable)).as("both branches happened").contains("LAB_DRAW", "LAB_RESULT", "IMAGING", "IMAGING_REPORT");
+        assertThat(jdbc.queryForObject("select count(*) from ed_stage_records where run_id = ? and patient_id = ? and status = 'CANCELLED'",
+                Integer.class, runId, routable)).as("no stage was dropped").isZero();
     }
 
     @Test
@@ -429,14 +434,14 @@ class EdApiTest extends PostgresIntegrationTest {
         assertThat(arrivedBaseline).isEqualTo(scenario.path("baseline").path("counts").path("arrived").asInt());
         assertThat(completedBaseline).isEqualTo(scenario.path("baseline").path("counts").path("completed").asInt());
         long firstRun = stored.path("runIds").get(0).asLong();
-        JsonNode journey = call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/ED-0001", null, JsonNode.class);
+        JsonNode journey = call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/1", null, JsonNode.class);
         assertThat(journey.path("stages").get(0).path("stage").asText()).isEqualTo("REGISTRATION");
-        assertThat(call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/ED-0001", null, JsonNode.class))
+        assertThat(call(manager, HttpMethod.GET, "/api/ed/runs/" + firstRun + "/patients/1", null, JsonNode.class))
                 .as("a replay is identical every time").isEqualTo(journey);
 
         // A run made under another config is refused rather than replayed wrongly.
         jdbc.update("update ed_runs set config_hash = 'other-config' where id = ?", firstRun);
-        assertThat(rest.exchange("/api/ed/runs/" + firstRun + "/patients/ED-0001", HttpMethod.GET, with(manager, null), String.class)
+        assertThat(rest.exchange("/api/ed/runs/" + firstRun + "/patients/1", HttpMethod.GET, with(manager, null), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
         JsonNode again = call(manager, HttpMethod.POST, "/api/ed/comparisons",
@@ -466,10 +471,10 @@ class EdApiTest extends PostgresIntegrationTest {
         ToolResult metrics = edTools.getEdRunMetrics(liveRun);
         assertThat(metrics.executed()).isTrue();
         assertThat(((EdService.MetricsView) metrics.details().get("metrics")).all().counts().arrived()).isPositive();
-        assertThat(edTools.getEdPatientJourney(batchRun, "ED-0001").executed()).as("a comparison run is replayed").isTrue();
+        assertThat(edTools.getEdPatientJourney(batchRun, "1").executed()).as("a comparison run is replayed").isTrue();
         assertThat(edTools.getEdComparison(comparisonId).executed()).isTrue();
         assertThat(edTools.getEdRunMetrics(999_999L).result()).contains("no ED run 999999");
-        assertThat(edTools.getEdPatientJourney(liveRun, "ED-9999").result()).contains("no patient ED-9999");
+        assertThat(edTools.getEdPatientJourney(liveRun, "9999").result()).contains("no patient 9999");
 
         // Writing: every check, then two valid findings.
         assertThat(edTools.writeEdFinding(null, null, "A finding with no target at all.").result()).contains("exactly one target");

@@ -39,7 +39,7 @@ public final class EdRecords {
      */
     public record PatientRecord(String patientId, int level, String pathway, boolean routeRevealed, int arrivalMinute,
                                 Integer triageStartMinute, Integer firstClinicianMinute, Integer departedMinute,
-                                Outcome outcome) {
+                                Outcome outcome, String reason) {
 
         public boolean completed() {
             return outcome == Outcome.DISCHARGED || outcome == Outcome.ADMITTED;
