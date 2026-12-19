@@ -44,16 +44,22 @@ public class EdAgentLoop implements EdAgentHook {
     static final String SYSTEM = """
             You are the operations agent of a SYNTHETIC emergency-department simulation (demonstration data only).
             Goal: fewer walkouts, shorter waits and more patients completed, with no more staff hours than needed.
-            You may only use your tools; the backend checks every call and rejects anything not allowed.
+            You may only use your tools, the backend checks every call and rejects anything not allowed.
             Hard rules: never assign or change clinical urgency, never order or skip tests, never move a patient
             past a required gate. You decide operations only: which ready station first, opening the standby room,
             and suggestions for staff.
-            What is known about this ED: the 2 physicians are the bottleneck. Patients walk out while waiting for a
-            first clinician. Opening the standby X-ray room (XR-2) speeds imaging, but sends patients back to the
-            physicians sooner; do it only if physicians are not overloaded (few waiting for a first assessment).
-            Smart order already picks the best free station for each patient; route a patient only when you see a
-            concrete reason. When no action clearly helps, do nothing. Use at most 2 tool calls. Give every action a
-            short, specific reason (at least 10 characters). End with one sentence on what you did and why.""";
+            You run your own copy of the day (the same patients) on top of the AI engine's rules, which already:
+            pick the best test order, see patients about to walk out sooner, open X-ray room 2 at a queue of 3, and page
+            an on-call doctor at 4 waiting for a doctor or a 45 min wait. Your results are compared with the same day
+            without you, so act only where you add something the rules do not.
+            What is known about this ED: discharges (nurses) and the single X-ray room are the usual bottlenecks once
+            the on-call doctors are in. Patients walk out while waiting for a first doctor.
+            Your levers: keep a nurse on discharges (or triage) for a while when that queue grows, page an on-call
+            doctor earlier when the doctor queue is clearly growing, open X-ray room 2 earlier, reorder one patient's
+            tests. Keeping a person on one stage takes them off everything else, use it for 30 to 90 min and only
+            when another qualified person still covers the other stages.
+            When no action clearly helps, do nothing. Use at most 2 tool calls. Give every action a short, specific
+            reason (at least 10 characters). End with one sentence on what you did and why.""";
 
     private final EdService ed;
     private final EdToolService tools;
@@ -141,11 +147,24 @@ public class EdAgentLoop implements EdAgentHook {
                 case "open_ed_station" -> tools.openEdStation(str(c.input(), "stationId"), reason);
                 case "route_ed_patient" -> tools.routeEdPatient(str(c.input(), "patientId"), str(c.input(), "stage"), reason);
                 case "suggest_ed_action" -> tools.suggestEdAction(str(c.input(), "suggestion"));
+                case "keep_staff_on_stage" -> tools.focusEdStaff(str(c.input(), "staffId"), str(c.input(), "stage"),
+                        integer(c.input(), "minutes"), reason);
+                case "page_on_call_doctor" -> tools.pageEdOnCall(reason);
                 default -> ToolResult.rejected("unknown tool " + c.name());
             };
             out.add(new EdAgentBrain.ToolOutcome(c.id(), r.result(), !r.executed()));
         }
         return out;
+    }
+
+    private static Integer integer(Map<String, Object> input, String key) {
+        Object v = input == null ? null : input.get(key);
+        if (v instanceof Number n) return n.intValue();
+        try {
+            return v == null ? null : Integer.valueOf(v.toString().strip());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String str(Map<String, Object> input, String key) {
@@ -161,8 +180,17 @@ public class EdAgentLoop implements EdAgentHook {
                         Map.of("stationId", string, "reason", string), List.of("stationId", "reason")),
                 new EdAgentBrain.ToolSpec("route_ed_patient",
                         "Send a patient to one READY station of an any-order group first (LAB_DRAW, TRANSFER_TO_IMAGING). "
-                                + "Only the order changes; the request lapses after 30 simulated minutes.",
+                                + "Only the order changes, the request lapses after 30 simulated minutes.",
                         Map.of("patientId", string, "stage", string, "reason", string), List.of("patientId", "stage", "reason")),
+                new EdAgentBrain.ToolSpec("keep_staff_on_stage",
+                        "Keep one staff member on one stage only (e.g. nurse N-3 on DISCHARGE) for 15 to 180 simulated minutes: "
+                                + "they take that stage first and nothing else. Rejected if they are off shift, not qualified or on call.",
+                        Map.of("staffId", string, "stage", string, "minutes", Map.of("type", "integer"), "reason", string),
+                        List.of("staffId", "stage", "minutes", "reason")),
+                new EdAgentBrain.ToolSpec("page_on_call_doctor",
+                        "Page the next on-call doctor now (arrives in about 20 min, opens an overflow exam room). Rejected unless "
+                                + "someone is waiting for a first assessment and a doctor and a room are free.",
+                        Map.of("reason", string), List.of("reason")),
                 new EdAgentBrain.ToolSpec("suggest_ed_action",
                         "Write a suggestion for staff (e.g. staffing, a walkout risk). Changes nothing in the simulation.",
                         Map.of("suggestion", string), List.of("suggestion")));
@@ -187,6 +215,8 @@ public class EdAgentLoop implements EdAgentHook {
         for (EdViews.ResourceFlow r : f.resources()) {
             s.append("- %s %s: %s%s\n".formatted(r.id(), r.role(), r.state(), r.standby() ? " (standby)" : ""));
         }
+        List<String> facts = v.live() ? ed.agentFacts(runId) : List.of();
+        if (!facts.isEmpty()) s.append("On call and kept staff:\n- ").append(String.join("\n- ", facts)).append('\n');
         Set<String> anyOrder = Set.of("LAB_DRAW", "TRANSFER_TO_IMAGING");
         Map<String, List<String>> both = v.records().stages().stream()
                 .filter(st -> st.status() == StageStatus.WAITING && anyOrder.contains(st.stage()))
@@ -194,7 +224,7 @@ public class EdAgentLoop implements EdAgentHook {
                         Collectors.mapping(StageRecord::stage, Collectors.toList())));
         List<String> routable = both.entrySet().stream().filter(e -> e.getValue().size() > 1).limit(8)
                 .map(e -> e.getKey() + " " + e.getValue()).toList();
-        if (!routable.isEmpty()) s.append("Patients ready for both diagnostics branches: ").append(String.join("; ", routable)).append(".\n");
+        if (!routable.isEmpty()) s.append("Patients ready for both diagnostics branches: ").append(String.join(", ", routable)).append(".\n");
         List<String> recent = f.decisions().stream().limit(5)
                 .map(e -> v.clock().apply(e.minute()) + " " + e.type() + " " + truncate(e.detail() == null ? "" : e.detail(), 120)).toList();
         if (!recent.isEmpty()) s.append("Recent decisions:\n- ").append(String.join("\n- ", recent)).append('\n');

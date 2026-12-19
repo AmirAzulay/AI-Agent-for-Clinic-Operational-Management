@@ -12,10 +12,10 @@ export function openRooms(d: DepartmentState): number {
   return d.rooms.length - d.roomsInactive - d.roomsMaintenance
 }
 
-export function Stat({ label, value, tone, hint }:
-  { label: string; value: number | string; tone?: 'warn' | 'bad'; hint?: string }) {
+export function Stat({ label, value, tone, hint, color }:
+  { label: string; value: number | string; tone?: 'warn' | 'bad'; hint?: string; color?: 'yellow' | 'green' | 'red' }) {
   return (
-    <div className={`card stat ${tone ?? ''}`} title={hint}>
+    <div className={`card stat ${tone ?? ''} ${color ? `stat-${color}` : ''}`} title={hint}>
       {/* Keyed by the value, so the number pops each time it changes. */}
       <div className="stat-value" key={String(value)}>{value}</div>
       <div className="muted small">{label}</div>

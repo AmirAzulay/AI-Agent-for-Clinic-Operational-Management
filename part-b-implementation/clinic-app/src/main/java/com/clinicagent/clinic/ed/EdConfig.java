@@ -36,6 +36,10 @@ public record EdConfig(
         LinkedHashMap<String, Pathway> pathways,
         Map<String, ParallelGroup> parallelGroups,
         Advisor advisor,
+        /** On-call doctors the AI engine may page under the AUTO advisor; null = no on-call. */
+        OnCall onCall,
+        /** Synthetic reasons for coming in, each for one priority level and route; empty = no reasons. */
+        List<Reason> reasons,
         List<Target> targets,
         /** SHA-256 of the file the config was read from; set by {@link #load}. */
         String hash) {
@@ -61,11 +65,22 @@ public record EdConfig(
     public record Range(int min, int max) {
     }
 
-    public record Level(int level, double share, double diagnosticsShare, double admitShare, Range patienceMinutes) {
+    /** xrayOnlyShare: the share that needs only an X-ray (injuries), taken after diagnosticsShare; null = none. */
+    public record Level(int level, double share, double diagnosticsShare, Double xrayOnlyShare, double admitShare,
+                        Range patienceMinutes) {
+
+        public double xrayOnly() {
+            return xrayOnlyShare == null ? 0 : xrayOnlyShare;
+        }
     }
 
     /** A synthetic staff member. role is the job title shown in the UI, e.g. "Nurse" (optional). */
-    public record Staff(String id, String name, String role, List<String> qualifications) {
+    /** onCall: off duty until paged (only the AI engine pages, and only under the AUTO advisor). */
+    public record Staff(String id, String name, String role, List<String> qualifications, Boolean onCall) {
+        public boolean isOnCall() {
+            return onCall != null && onCall;
+        }
+
         /** "Nurse Daniel Katz (RN-1)", or the name alone when no role is set. */
         public String label() {
             return (role == null ? name : role + " " + name) + " (" + id + ")";
@@ -102,6 +117,22 @@ public record EdConfig(
     }
 
     public record Advisor(String stage, String stationType, int queueTrigger, int checkEveryMinutes) {
+    }
+
+    /** What the patient comes in with, as said at the door. Synthetic examples, not clinical rules. */
+    public record Reason(String text, int level, String route) {
+    }
+
+    /**
+     * Paging on-call doctors (like an Opsgenie escalation policy). When queueTrigger or more wait for
+     * {@code stage}, or someone has waited waitTriggerMinutes, the next on-call doctor (in staff order)
+     * is paged to the first closed room in {@code rooms}; they acknowledge after ackMinutes and arrive
+     * travelMinutes after the page. If the queue is still over the trigger escalateAfterMinutes after
+     * the last arrival, the next on-call doctor is paged. Once nobody has waited for quietMinutes, the
+     * latest arrival who has stayed minimumMinutes is released.
+     */
+    public record OnCall(String stage, int queueTrigger, int waitTriggerMinutes, int ackMinutes, int travelMinutes,
+                         int escalateAfterMinutes, int quietMinutes, int minimumMinutes, List<String> rooms) {
     }
 
     public record Target(String name, String from, String to, int minutes) {
@@ -154,9 +185,9 @@ public record EdConfig(
         EdConfig config = new EdConfig(parsed.version, parsed.notice, parsed.clock, parsed.arrivals, parsed.levels,
                 parsed.staff, parsed.stations, parsed.availabilityChanges == null ? List.of() : parsed.availabilityChanges,
                 parsed.stages, parsed.pathways, parsed.parallelGroups == null ? Map.of() : parsed.parallelGroups,
-                parsed.advisor, parsed.targets == null ? List.of() : parsed.targets, sha256(yaml));
+                parsed.advisor, parsed.onCall, parsed.reasons == null ? List.of() : parsed.reasons, parsed.targets == null ? List.of() : parsed.targets, sha256(yaml));
         List<String> problems = config.problems();
-        if (!problems.isEmpty()) throw new IllegalStateException("Invalid ED config: " + String.join("; ", problems));
+        if (!problems.isEmpty()) throw new IllegalStateException("Invalid ED config: " + String.join(", ", problems));
         return config;
     }
 
@@ -204,6 +235,44 @@ public record EdConfig(
                 if (!seen.add(step.stage())) p.add(name + ": stage " + step.stage() + " appears twice");
             }
         });
+        levels.forEach(l -> {
+            if (l.xrayOnly() < 0 || l.diagnosticsShare() + l.xrayOnly() > 1 + 1e-9) {
+                p.add("level " + l.level() + ": diagnosticsShare + xrayOnlyShare must be between 0 and 1");
+            }
+            if (l.xrayOnly() > 0 && !pathways.containsKey(EdInputs.XRAY_ONLY)) {
+                p.add("level " + l.level() + ": xrayOnlyShare needs a " + EdInputs.XRAY_ONLY + " route");
+            }
+        });
+        if (!reasons.isEmpty()) {
+            reasons.forEach(r -> {
+                if (!pathways.containsKey(r.route())) p.add("reasons: unknown route " + r.route() + " for " + r.text());
+            });
+            for (Level l : levels) {
+                for (String route : List.of(EdInputs.WITH_DIAGNOSTICS, EdInputs.XRAY_ONLY, EdInputs.NO_DIAGNOSTICS)) {
+                    boolean used = switch (route) {
+                        case EdInputs.WITH_DIAGNOSTICS -> l.diagnosticsShare() > 0;
+                        case EdInputs.XRAY_ONLY -> l.xrayOnly() > 0;
+                        default -> l.diagnosticsShare() + l.xrayOnly() < 1;
+                    };
+                    if (used && reasons.stream().noneMatch(r -> r.level() == l.level() && r.route().equals(route))) {
+                        p.add("reasons: none for level " + l.level() + " on route " + route);
+                    }
+                }
+            }
+        }
+        if (onCall != null) {
+            if (!stages.containsKey(onCall.stage())) p.add("onCall: unknown stage " + onCall.stage());
+            if (staff.stream().noneMatch(Staff::isOnCall)) p.add("onCall: no staff member has onCall: true");
+            if (onCall.rooms() == null || onCall.rooms().isEmpty()) p.add("onCall: list at least one room");
+            else onCall.rooms().forEach(r -> {
+                if (stations.stream().noneMatch(st -> st.id().equals(r) && st.isStandby() && !st.initiallyOpen())) {
+                    p.add("onCall: room " + r + " must be a closed standby station");
+                }
+            });
+            if (onCall.queueTrigger() < 1 || onCall.travelMinutes() < 0 || onCall.ackMinutes() < 0 || onCall.ackMinutes() > onCall.travelMinutes()) {
+                p.add("onCall: need queueTrigger >= 1 and 0 <= ackMinutes <= travelMinutes");
+            }
+        }
         if (advisor != null) {
             if (!stages.containsKey(advisor.stage())) p.add("advisor: unknown stage " + advisor.stage());
             if (!stationTypes.contains(advisor.stationType())) p.add("advisor: unknown station type " + advisor.stationType());

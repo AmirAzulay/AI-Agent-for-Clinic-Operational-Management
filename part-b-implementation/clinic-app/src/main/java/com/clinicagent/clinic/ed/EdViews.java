@@ -47,7 +47,7 @@ public final class EdViews {
     public record NextStep(boolean known, List<String> stages, String note) {
     }
 
-    public record Journey(String patientId, int priorityLevel, String pathway, String pathwayLabel, String outcome,
+    public record Journey(String patientId, String reason, int priorityLevel, String pathway, String pathwayLabel, String outcome,
                           Time arrivedAt, Time triageStartedAt, Time firstClinicianAt, Time departedAt,
                           Integer arrivalToTriageMinutes, Integer arrivalToFirstClinicianMinutes,
                           Integer lengthOfStayMinutes, Integer minutesInEdSoFar, String currentStage,
@@ -57,7 +57,7 @@ public final class EdViews {
 
         /** The same journey with its plain-words summary filled in. */
         Journey withStory() {
-            return new Journey(patientId, priorityLevel, pathway, pathwayLabel, outcome, arrivedAt, triageStartedAt,
+            return new Journey(patientId, reason, priorityLevel, pathway, pathwayLabel, outcome, arrivedAt, triageStartedAt,
                     firstClinicianAt, departedAt, arrivalToTriageMinutes, arrivalToFirstClinicianMinutes,
                     lengthOfStayMinutes, minutesInEdSoFar, currentStage, stages, byArea, totalWaitMinutes,
                     totalServiceMinutes, totalResultOrBedMinutes, next, events, note, EdViews.story(this));
@@ -72,7 +72,8 @@ public final class EdViews {
      */
     public static String story(Journey j) {
         StringBuilder s = new StringBuilder();
-        s.append("Priority ").append(j.priorityLevel()).append(" (").append(levelWord(j.priorityLevel())).append("); ")
+        if (j.reason() != null) s.append("Came in with: ").append(j.reason()).append(". ");
+        s.append("Priority ").append(j.priorityLevel()).append(" (").append(levelWord(j.priorityLevel())).append("), ")
                 .append(routeWords(j.pathway(), j.pathwayLabel())).append(". ");
         s.append("Arrived ").append(j.arrivedAt().clock());
         if (j.arrivalToFirstClinicianMinutes() != null) {
@@ -99,7 +100,7 @@ public final class EdViews {
                     .append(bed >= 60 ? ", " + bed + " min of it waiting for a bed" : "").append('.');
             case "WALKED_OUT" -> s.append("Walked out after ").append(total).append(" min without seeing a doctor.");
             default -> s.append("Still in the ED after ").append(total).append(" min")
-                    .append(j.currentStage() == null ? "." : "; now: " + lowerFirst(j.currentStage()) + ".");
+                    .append(j.currentStage() == null ? "." : ", now: " + lowerFirst(j.currentStage()) + ".");
         }
         return s.toString();
     }
@@ -113,6 +114,7 @@ public final class EdViews {
         return switch (pathway) {
             case "NO_DIAGNOSTICS" -> "needed a doctor's assessment only";
             case "WITH_DIAGNOSTICS" -> "needed lab tests and an X-ray";
+            case "XRAY_ONLY" -> "needed an X-ray";
             default -> "route: " + lowerFirst(label);
         };
     }
@@ -194,7 +196,7 @@ public final class EdViews {
                 .collect(Collectors.joining(", "));
         EdConfig.Pathway pathway = config.pathways().get(p.pathway());
         List<EventRecord> events = records.events().stream().filter(e -> p.patientId().equals(e.patientId())).toList();
-        return Optional.of(new Journey(p.patientId(), p.level(), p.routeRevealed() ? p.pathway() : null,
+        return Optional.of(new Journey(p.patientId(), p.reason(), p.level(), p.routeRevealed() ? p.pathway() : null,
                 p.routeRevealed() ? pathway.label() : "Not decided yet", p.outcome().name(),
                 time(p.arrivalMinute(), clock), time(p.triageStartMinute(), clock), time(p.firstClinicianMinute(), clock),
                 time(p.departedMinute(), clock), diff(p.triageStartMinute(), p.arrivalMinute()),
@@ -202,7 +204,7 @@ public final class EdViews {
                 end - p.arrivalMinute(), current.isEmpty() ? null : current, stages, byArea, wait, service, delay,
                 next(config, p, rows), events,
                 "Waits and services of parallel stages can overlap, so the stage totals can add up to more than the "
-                        + "time in the ED. All times are simulated; the patient and every value are synthetic.", null)
+                        + "time in the ED. All times are simulated, the patient and every value are synthetic.", null)
                 .withStory());
     }
 
@@ -231,8 +233,8 @@ public final class EdViews {
         boolean dispositionPending = pathway.steps().stream().anyMatch(st -> st.when() != null)
                 && rows.stream().noneMatch(s -> pathway.steps().stream().anyMatch(st -> st.when() != null && st.stage().equals(s.stage())));
         String note = dispositionPending
-                ? "Discharge or transfer to inpatient care is decided at reassessment; not known yet. No time estimate is given."
-                : eligible.isEmpty() ? "Current stage in progress; no further stage is known yet." : "Next stages start when their gates are met and staff are free.";
+                ? "Discharge or transfer to inpatient care is decided at reassessment, not known yet. No time estimate is given."
+                : eligible.isEmpty() ? "Current stage in progress, no further stage is known yet." : "Next stages start when their gates are met and staff are free.";
         return new NextStep(!dispositionPending, eligible, note);
     }
 
@@ -245,14 +247,14 @@ public final class EdViews {
 
     // ------------------------------------------------------------------ patient list
 
-    public record PatientRow(String patientId, int priorityLevel, String outcome, Time arrivedAt, String currentStage,
+    public record PatientRow(String patientId, String reason, int priorityLevel, String outcome, Time arrivedAt, String currentStage,
                              Integer minutesInEd, Integer lengthOfStayMinutes, String story) {
     }
 
     // ------------------------------------------------------------------ run summary
 
     /** One patient's totals in the run summary, in simulated minutes. */
-    public record PatientTotals(String patientId, int priorityLevel, String outcome, Time arrivedAt, Time departedAt,
+    public record PatientTotals(String patientId, String reason, int priorityLevel, String outcome, Time arrivedAt, Time departedAt,
                                 int timeInEdMinutes, boolean stillInEd, int waitMinutes, int serviceMinutes,
                                 int resultOrBedMinutes, Integer arrivalToTriageMinutes,
                                 Integer arrivalToFirstClinicianMinutes, String currentStage, String story) {
@@ -284,7 +286,7 @@ public final class EdViews {
                 .filter(p -> outcomes.isEmpty() || outcomes.contains(p.outcome().name()))
                 .map(p -> journey(config, records, p.patientId(), nowMinute, clock).orElseThrow())
                 .toList();
-        List<PatientTotals> rows = journeys.stream().map(j -> new PatientTotals(j.patientId(), j.priorityLevel(), j.outcome(),
+        List<PatientTotals> rows = journeys.stream().map(j -> new PatientTotals(j.patientId(), j.reason(), j.priorityLevel(), j.outcome(),
                 j.arrivedAt(), j.departedAt(), j.lengthOfStayMinutes() != null ? j.lengthOfStayMinutes() : j.minutesInEdSoFar(),
                 j.departedAt() == null, j.totalWaitMinutes(), j.totalServiceMinutes(), j.totalResultOrBedMinutes(),
                 j.arrivalToTriageMinutes(), j.arrivalToFirstClinicianMinutes(), j.currentStage(), j.story())).toList();
@@ -351,7 +353,7 @@ public final class EdViews {
         String q = query == null ? "" : query.strip().toUpperCase();
         return records.patients().stream()
                 .filter(p -> q.isEmpty() || p.patientId().toUpperCase().contains(q) || p.outcome().name().contains(q))
-                .map(p -> new PatientRow(p.patientId(), p.level(), p.outcome().name(), time(p.arrivalMinute(), clock),
+                .map(p -> new PatientRow(p.patientId(), p.reason(), p.level(), p.outcome().name(), time(p.arrivalMinute(), clock),
                         current.get(p.patientId()),
                         (p.departedMinute() != null ? p.departedMinute() : nowMinute) - p.arrivalMinute(),
                         p.completed() ? p.lengthOfStay() : null,
@@ -371,7 +373,8 @@ public final class EdViews {
      */
     public record ResourceFlow(String id, String name, String kind, List<String> qualifications, String type,
                                boolean standby, String state, String busyWith, int utilisationPercent,
-                               String role, String busyPatient, Integer busyPatientLevel, String busyStageLabel) {
+                               String role, String busyPatient, Integer busyPatientLevel, String busyStageLabel,
+                               int patientsSeen) {
     }
 
     private static final Map<String, String> STATION_GROUP = Map.of("EXAM_BAY", "Exam bay", "XRAY_ROOM", "X-ray room");
@@ -425,6 +428,10 @@ public final class EdViews {
                 .collect(Collectors.toMap(EdConfig.Staff::id, s -> s));
         Map<String, EdConfig.Station> stationById = config.stations().stream()
                 .collect(Collectors.toMap(EdConfig.Station::id, s -> s));
+        Map<String, Long> seen = records.stages().stream().filter(st -> st.startedMinute() != null)
+                .flatMap(st -> java.util.stream.Stream.of(st.staffId(), st.stationId()).filter(java.util.Objects::nonNull)
+                        .map(id -> id + "|" + st.patientId()))
+                .distinct().collect(Collectors.groupingBy(k -> k.substring(0, k.indexOf('|')), Collectors.counting()));
         List<ResourceFlow> resourceFlows = resources.stream().map(r -> {
             EdConfig.Staff person = staffById.get(r.id());
             EdConfig.Station station = stationById.get(r.id());
@@ -436,7 +443,8 @@ public final class EdViews {
                     !r.available() ? (r.staff() ? "OFF_SHIFT" : "CLOSED") : r.busyPatient() != null ? (r.goingOff() ? "BUSY_THEN_OFF" : "BUSY") : "FREE",
                     r.busyPatient() == null ? null : r.busyPatient() + " · " + stageLabel,
                     (int) Math.round(100.0 * r.busyMinutes() / elapsed),
-                    role, r.busyPatient(), r.busyPatient() == null ? null : levels.get(r.busyPatient()), stageLabel);
+                    role, r.busyPatient(), r.busyPatient() == null ? null : levels.get(r.busyPatient()), stageLabel,
+                    seen.getOrDefault(r.id(), 0L).intValue());
         }).toList();
         List<EventRecord> decisions = records.events().stream().filter(e -> DECISION_EVENTS.contains(e.type()))
                 .sorted(Comparator.comparingInt(EventRecord::minute).reversed()).limit(30).toList();

@@ -43,7 +43,7 @@ public final class EdActionValidator {
         if (!c.runInProgress()) return Optional.of("no ED run is in progress");
         if (!c.exists()) return Optional.of("unknown station " + c.stationId());
         if (!c.standby()) {
-            return Optional.of(c.stationId() + " is not a standby station; only standby stations may be opened by this action");
+            return Optional.of(c.stationId() + " is not a standby station, only standby stations may be opened by this action");
         }
         if (c.open()) return Optional.of(c.stationId() + " is already open");
         if (!c.usedByWorkflow() || c.qualification() == null) {
@@ -83,12 +83,12 @@ public final class EdActionValidator {
         if (!c.patientExists()) return Optional.of("unknown patient " + c.patientId());
         if (!c.stillInEd()) return Optional.of(c.patientId() + " has already left the ED");
         if (!c.onRoute()) {
-            return Optional.of(c.stage() + " is not on " + c.patientId() + "'s route; adding a station or test is a clinical "
+            return Optional.of(c.stage() + " is not on " + c.patientId() + "'s route, adding a station or test is a clinical "
                     + "decision, and routing only orders stations already on the route");
         }
         if (!c.service()) return Optional.of(c.stage() + " is a waiting period (results or bed), not a station");
         if (c.groupLabel() == null) {
-            return Optional.of(c.stage() + " is not in an any-order group; its place in the route is a required gate");
+            return Optional.of(c.stage() + " is not in an any-order group, its place in the route is a required gate");
         }
         if (!c.anyOrderNow()) {
             return Optional.of("the current diagnostics policy runs " + c.groupLabel().toLowerCase()

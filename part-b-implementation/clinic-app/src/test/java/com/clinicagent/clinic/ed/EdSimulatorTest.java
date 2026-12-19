@@ -66,6 +66,30 @@ class EdSimulatorTest {
     }
 
     @Test
+    void onlyTheAutoAdvisorPagesOnCallDoctorsWhoHelpOnlyAfterArriving() {
+        EdConfig config = demo();
+        EdInputs busy = EdInputs.generate(config, 1000, 1.8);
+        RunRecords auto = new EdSimulator(config, busy, new Policy(Diagnostics.SMART, AdvisorMode.AUTO)).runToEnd().records();
+        RunRecords off = new EdSimulator(config, busy, new Policy(Diagnostics.SEQUENTIAL, AdvisorMode.OFF)).runToEnd().records();
+
+        assertThat(off.events()).noneMatch(e -> e.type().startsWith("PAGE_"));
+        assertThat(off.stages()).noneMatch(st -> st.staffId() != null && st.staffId().startsWith("OC-"));
+
+        EdRecords.EventRecord sent = auto.events().stream().filter(e -> e.type().equals("PAGE_SENT")).findFirst().orElseThrow();
+        assertThat(sent.detail()).contains("go to Exam bay 4");
+        EdRecords.EventRecord arrived = auto.events().stream()
+                .filter(e -> e.type().equals("PAGE_ARRIVED") && e.resourceId().equals(sent.resourceId())).findFirst().orElseThrow();
+        assertThat(arrived.minute() - sent.minute()).isEqualTo(config.onCall().travelMinutes());
+        assertThat(auto.events()).anyMatch(e -> e.type().equals("PAGE_ACKED") && e.minute() == sent.minute() + config.onCall().ackMinutes());
+        // The paged doctor sees patients, and never before arriving.
+        List<StageRecord> byOnCall = auto.stages().stream().filter(st -> sent.resourceId().equals(st.staffId())).toList();
+        assertThat(byOnCall).isNotEmpty().allMatch(st -> st.startedMinute() >= arrived.minute());
+        // An overflow room is used only by the on-call doctor paged to it.
+        assertThat(auto.stages().stream().filter(st -> "EX-4".equals(st.stationId()) || "EX-5".equals(st.stationId())).toList())
+                .isNotEmpty().allMatch(st -> st.staffId() != null && st.staffId().startsWith("OC-"));
+    }
+
+    @Test
     void theDemoConfigLoadsAndABrokenRouteIsRejected() {
         EdConfig config = demo();
         assertThat(config.pathways()).containsKeys(EdInputs.NO_DIAGNOSTICS, EdInputs.WITH_DIAGNOSTICS);
@@ -101,10 +125,10 @@ class EdSimulatorTest {
                 patient("B", 1, 2, EdInputs.NO_DIAGNOSTICS, null, minutes)), SEQUENTIAL).runToEnd().records();
 
         String story = EdViews.journey(config, r, "B", 240, m -> "t" + m).orElseThrow().story();
-        assertThat(story).isEqualTo("Priority 2 (most urgent); needed a doctor's assessment only. Arrived t1 and saw a doctor "
+        assertThat(story).isEqualTo("Priority 2 (most urgent), needed a doctor's assessment only. Arrived t1 and saw a doctor "
                 + "after 44 min. Longest wait: 19 min for registration (the only clerk was busy). Went home after 59 min in the ED.");
         assertThat(EdViews.journey(config, r, "A", 240, m -> "t" + m).orElseThrow().story())
-                .startsWith("Priority 3 (urgent); needed a doctor's assessment only. Arrived t0 and saw a doctor after 25 min. Little waiting.");
+                .startsWith("Priority 3 (urgent), needed a doctor's assessment only. Arrived t0 and saw a doctor after 25 min. Little waiting.");
         assertThat(EdViews.plainCause("all 2 PHYSICIAN-qualified staff busy: Dr. A with ED-1 on Triage; Dr. B with ED-2 on X"))
                 .isEqualTo("both doctors were busy");
         assertThat(EdViews.plainCause("all 1 open XRAY_ROOM busy: X-ray room 1; standby X-ray room 2 closed"))
@@ -129,7 +153,7 @@ class EdSimulatorTest {
 
         PatientRecord b = patient(r, "B");
         assertThat(stage(r, "B", "REGISTRATION").waitMinutes()).isEqualTo(3);
-        assertThat(stage(r, "B", "REGISTRATION").delayReason()).contains("all 1 REGISTRATION-qualified staff busy: Clerk (CLK) with A on Registration");
+        assertThat(stage(r, "B", "REGISTRATION").delayReason()).contains("all 1 REGISTRATION-qualified staff busy: Clerk (CLK) with patient A on Registration");
         assertThat(b.triageStartMinute() - b.arrivalMinute()).isEqualTo(8);
         assertThat(stage(r, "B", "FIRST_ASSESSMENT").readyMinute()).isEqualTo(15);
         assertThat(stage(r, "B", "FIRST_ASSESSMENT").startedMinute()).isEqualTo(20);
@@ -306,7 +330,7 @@ class EdSimulatorTest {
 
         EdSimulator.ActionResult routed = sim.routePatient("C", "IMAGING", "MANAGER", "the X-ray room is about to reopen");
         assertThat(routed.executed()).isTrue();
-        assertThat(routed.message()).isEqualTo("C goes to X-ray next (request lasts until 08:33)");
+        assertThat(routed.message()).isEqualTo("Patient C goes to X-ray next (request lasts until 08:33)");
 
         // The nurse comes back at 4, but C keeps waiting for the X-ray as asked; it reopens at 6.
         sim.advanceTo(4);
@@ -502,5 +526,73 @@ class EdSimulatorTest {
         assertThat(a.patients()).extracting(PatientRecord::patientId, PatientRecord::arrivalMinute, PatientRecord::level, PatientRecord::pathway)
                 .isEqualTo(b.patients().stream().map(p -> org.assertj.core.groups.Tuple.tuple(p.patientId(), p.arrivalMinute(), p.level(), p.pathway())).toList());
         assertThat(inputs).isEqualTo(EdInputs.generate(config, 3, 1.4));
+    }
+
+    @Test
+    void aNurseKeptOnDischargesDoesOnlyDischargesUntilTheFocusEnds() {
+        EdConfig config = demo();
+        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        sim.advanceTo(300);
+        assertThat(sim.focusStaff("RN-3", "IMAGING", 60, "AGENT", "a nurse cannot take X-rays").message()).contains("not qualified");
+        assertThat(sim.focusStaff("RN-3", "DISCHARGE", 5, "AGENT", "too short to be useful").message()).contains("between");
+        assertThat(sim.focusStaff("OC-1", "DISCHARGE", 60, "AGENT", "the on-call doctor is at home").executed()).isFalse();
+        assertThat(sim.focusStaff("RN-3", "DISCHARGE", 60, "AGENT", "discharges are queueing").executed()).isTrue();
+        sim.advanceTo(360);
+        List<StageRecord> rn3 = sim.records().stages().stream()
+                .filter(s -> "RN-3".equals(s.staffId()) && s.startedMinute() != null && s.startedMinute() > 300 && s.startedMinute() < 360).toList();
+        assertThat(rn3).isNotEmpty().allSatisfy(s -> assertThat(s.stage()).isEqualTo("DISCHARGE"));
+        assertThat(sim.records().events()).anySatisfy(e -> assertThat(e.type()).isEqualTo("FOCUS_ENDED"));
+        sim.advanceTo(480);
+        assertThat(sim.records().stages().stream().filter(s -> "RN-3".equals(s.staffId()) && s.startedMinute() != null
+                && s.startedMinute() > 360).map(StageRecord::stage).distinct().toList()).as("back on all their work").hasSizeGreaterThan(1);
+    }
+
+    @Test
+    void theAgentCanPageAnOnCallDoctorOnlyWhenSomeoneIsWaitingForOne() {
+        EdConfig config = demo();
+        EdSimulator quiet = new EdSimulator(config, EdInputs.generate(config, 1000, 0.5), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        quiet.advanceTo(5);
+        assertThat(quiet.pageOnCall("AGENT", "trying to page with nobody waiting").message()).contains("nobody is waiting");
+        EdSimulator busy = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        int minute = 0;
+        EdSimulator.ActionResult paged = null;
+        while (minute < 600 && (paged == null || !paged.executed())) {
+            busy.advanceTo(minute += 10);
+            paged = busy.pageOnCall("AGENT", "the doctor queue keeps growing");
+        }
+        assertThat(paged.executed()).as(paged.message()).isTrue();
+        assertThat(busy.records().events()).anySatisfy(e -> {
+            assertThat(e.type()).isEqualTo("PAGE_SENT");
+            assertThat(e.actor()).isEqualTo("AGENT");
+        });
+    }
+
+    @Test
+    void everyPatientComesInWithAReasonThatFitsTheirPriorityAndRoute() {
+        EdConfig config = demo();
+        EdInputs inputs = EdInputs.generate(config, 1000, 1.4);
+        assertThat(inputs.patients()).isNotEmpty().allSatisfy(p -> {
+            assertThat(p.reason()).isNotBlank();
+            assertThat(config.reasons()).anySatisfy(r -> {
+                assertThat(r.text()).isEqualTo(p.reason());
+                assertThat(r.level()).isEqualTo(p.level());
+                assertThat(r.route()).isEqualTo(p.pathway());
+            });
+        });
+        // Same day, same reasons. And the reason is drawn apart, so the rest of each patient is unchanged.
+        assertThat(EdInputs.generate(config, 1000, 1.4).patients()).isEqualTo(inputs.patients());
+        assertThat(EdInputs.generate(fixture(), 1000, 1.4).patients()).allSatisfy(p -> assertThat(p.reason()).isNull());
+        // The stored record and the journey story carry it.
+        RunRecords records = new EdSimulator(config, inputs, new Policy(Diagnostics.SEQUENTIAL, AdvisorMode.OFF)).runToEnd().records();
+        PatientRecord first = records.patients().getFirst();
+        assertThat(first.reason()).isEqualTo(inputs.patients().getFirst().reason());
+        assertThat(EdViews.journey(config, records, first.patientId(), config.clock().horizonMinutes(), m -> "t" + m).orElseThrow().story())
+                .startsWith("Came in with: " + first.reason() + ". ");
+        // Injuries on the X-ray-only route: an X-ray, never a blood test.
+        Set<String> xrayOnly = new java.util.HashSet<>(inputs.patients().stream()
+                .filter(p -> EdInputs.XRAY_ONLY.equals(p.pathway())).map(PatientInput::id).toList());
+        assertThat(xrayOnly).isNotEmpty();
+        assertThat(records.stages()).filteredOn(st -> xrayOnly.contains(st.patientId()))
+                .extracting(StageRecord::stage).contains("IMAGING").doesNotContain("LAB_DRAW", "LAB_RESULT");
     }
 }

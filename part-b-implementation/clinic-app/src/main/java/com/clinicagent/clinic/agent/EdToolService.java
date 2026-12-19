@@ -141,9 +141,9 @@ public class EdToolService {
                 ed.config().notice(), flow, List.of(
                 "open_ed_station: open a STANDBY station (XR-2) when its queue is at the synthetic trigger and an eligible person is free",
                 "route_ed_patient: send a patient to one READY station of an any-order group first (e.g. X-ray before "
-                        + "the lab sample); only the order changes, the request lapses after "
+                        + "the lab sample), only the order changes, the request lapses after "
                         + com.clinicagent.clinic.ed.EdSimulator.ROUTE_HOLD_LIMIT_MINUTES + " min",
-                "suggest_ed_action: anything else, for staff review; changes nothing"));
+                "suggest_ed_action: anything else, for staff review, changes nothing"));
     }
 
     @Transactional
@@ -170,6 +170,33 @@ public class EdToolService {
         params.put("edRunId", outcome.runId());
         String explanation = reason == null ? "" : reason.strip();
         log(AgentTool.ED_ROUTE_PATIENT, params, explanation, outcome.executed() ? "OK: " + outcome.message() : outcome.message(),
+                outcome.executed());
+        return outcome.executed() ? ToolResult.done(outcome.message(), Map.of("simClock", outcome.simTime().clock()))
+                : ToolResult.rejected(outcome.message());
+    }
+
+    @Transactional
+    public ToolResult focusEdStaff(String staffId, String stage, Integer minutes, String reason) {
+        EdService.ActionOutcome outcome = ed.focusStaff(staffId, stage, minutes, reason, AGENT);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("staffId", staffId);
+        params.put("stage", stage);
+        params.put("minutes", minutes);
+        params.put("edRunId", outcome.runId());
+        String explanation = reason == null ? "" : reason.strip();
+        log(AgentTool.ED_FOCUS_STAFF, params, explanation, outcome.executed() ? "OK: " + outcome.message() : outcome.message(),
+                outcome.executed());
+        return outcome.executed() ? ToolResult.done(outcome.message(), Map.of("simClock", outcome.simTime().clock()))
+                : ToolResult.rejected(outcome.message());
+    }
+
+    @Transactional
+    public ToolResult pageEdOnCall(String reason) {
+        EdService.ActionOutcome outcome = ed.pageOnCall(reason, AGENT);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("edRunId", outcome.runId());
+        String explanation = reason == null ? "" : reason.strip();
+        log(AgentTool.ED_PAGE_ON_CALL, params, explanation, outcome.executed() ? "OK: " + outcome.message() : outcome.message(),
                 outcome.executed());
         return outcome.executed() ? ToolResult.done(outcome.message(), Map.of("simClock", outcome.simTime().clock()))
                 : ToolResult.rejected(outcome.message());

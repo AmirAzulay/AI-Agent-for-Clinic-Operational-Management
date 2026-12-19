@@ -22,5 +22,9 @@ public enum AgentTool {
     /** ED workflow: read stored runs, metrics, journeys or comparisons; changes nothing. */
     ED_READ_HISTORY,
     /** ED workflow: write a conclusion about a run or a comparison; changes no simulation. */
-    ED_WRITE_FINDING
+    ED_WRITE_FINDING,
+    /** ED workflow: keep one person on one stage for a while (the AI agent's own day only). */
+    ED_FOCUS_STAFF,
+    /** ED workflow: page the next on-call doctor now (the AI agent's own day only). */
+    ED_PAGE_ON_CALL
 }

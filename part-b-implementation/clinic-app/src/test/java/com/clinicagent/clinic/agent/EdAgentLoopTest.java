@@ -54,7 +54,8 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
         @Override
         public Session open(String system, List<ToolSpec> tools) {
             assertThat(system).contains("never assign or change clinical urgency");
-            assertThat(tools).extracting(ToolSpec::name).containsExactly("open_ed_station", "route_ed_patient", "suggest_ed_action");
+            assertThat(tools).extracting(ToolSpec::name).containsExactly("open_ed_station", "route_ed_patient",
+                    "keep_staff_on_stage", "page_on_call_doctor", "suggest_ed_action");
             wakes++;
             boolean first = wakes == 1;
             return new Session() {
@@ -78,7 +79,7 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void theAgentActsOnRunBOnlyWhenTurnedOnWithTheCostConfirmedAndStopsAtTheCap() {
+    void theAgentActsOnlyOnItsOwnDayWhenTurnedOnWithTheCostConfirmed() {
         String manager = login("manager@clinic.local", "manager123");
         JsonNode started = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1, "traffic", 1.4, "diagnostics", "SEQUENTIAL",
                 "advisor", "OFF", "autoTick", false, "mirrorDiagnostics", "SMART", "mirrorAdvisor", "OFF"), JsonNode.class);
@@ -102,21 +103,27 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
 
         JsonNode on = call(manager, HttpMethod.PUT, "/api/ed/agent", Map.of("on", true, "confirmCost", true), JsonNode.class);
         assertThat(on.path("on").asBoolean()).isTrue();
-        assertThat(on.path("actingRunId").asLong()).isEqualTo(b);
+        // Turning it on makes run C, the agent's own day: the same patients and rules as run B, caught up to now.
+        long c = call(manager, HttpMethod.GET, "/api/ed/status", null, JsonNode.class).path("agentRunId").asLong();
+        assertThat(c).isPositive().isNotIn(a, b);
+        assertThat(on.path("actingRunId").asLong()).isEqualTo(c);
         call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=600", null, JsonNode.class);
 
         assertThat(brain.wakes).isBetween(2, EdService.AGENT_MAX_WAKES);
         assertThat(brain.userTexts.getFirst()).startsWith("Woken because").contains("Stages (waiting").contains("XR-2");
         assertThat(brain.results.getFirst()).hasSize(2);
-        assertThat(jdbc.queryForObject("select count(*) from ed_events where run_id = ? and actor = 'AGENT'", Integer.class, a)).isZero();
+        assertThat(agentEvents(manager, a, null)).isZero();
+        // Run B stays the AI-improved day without the agent, so B vs C is what the agent adds.
+        assertThat(agentEvents(manager, b, null)).isZero();
+        assertThat(agentEvents(manager, c, null)).isPositive();
         assertThat(jdbc.queryForObject("select count(*) from ai_actions where tool = 'ED_SUGGEST'", Integer.class)).isEqualTo(1);
 
         JsonNode status = call(manager, HttpMethod.GET, "/api/ed/agent", null, JsonNode.class);
         // 2,000 input tokens per turn at $0.10/M plus output at $0.50/M: well under a cent per wake.
         assertThat(status.path("costUsd").asDouble()).isPositive().isLessThan(EdService.AGENT_RUN_CAP_USD);
-        assertThat(jdbc.queryForObject("select count(*) from ed_agent_calls where run_id = ?", Integer.class, b)).isEqualTo(brain.wakes);
+        assertThat(jdbc.queryForObject("select count(*) from ed_agent_calls where run_id = ?", Integer.class, c)).isEqualTo(brain.wakes);
         // Simulated minutes between wakes: never less than the minimum gap.
-        List<Integer> minutes = jdbc.queryForList("select sim_minute from ed_agent_calls where run_id = ? order by sim_minute", Integer.class, b);
+        List<Integer> minutes = jdbc.queryForList("select sim_minute from ed_agent_calls where run_id = ? order by sim_minute", Integer.class, c);
         for (int i = 1; i < minutes.size(); i++) assertThat(minutes.get(i) - minutes.get(i - 1)).isGreaterThanOrEqualTo(EdService.AGENT_MIN_GAP_MINUTES);
 
         // Restart: the agent is off again.
@@ -125,10 +132,69 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
         assertThat(call(manager, HttpMethod.GET, "/api/ed/agent", null, JsonNode.class).path("on").asBoolean()).isFalse();
     }
 
+    /** Keeps a nurse on discharges and pages the on-call doctor on its first wake. */
+    static final class LeverBrain implements EdAgentBrain {
+        int wakes;
+        final List<ToolOutcome> outcomes = new ArrayList<>();
+
+        @Override
+        public Session open(String system, List<ToolSpec> tools) {
+            wakes++;
+            boolean first = wakes == 1;
+            return new Session() {
+                @Override
+                public Turn send(String userText) {
+                    return first ? new Turn("", List.of(
+                            new ToolCall("k", "keep_staff_on_stage", Map.of("staffId", "RN-3", "stage", "DISCHARGE", "minutes", 60,
+                                    "reason", "discharges are queueing while beds wait")),
+                            new ToolCall("p", "page_on_call_doctor", Map.of("reason", "the doctor queue keeps growing")),
+                            new ToolCall("x", "keep_staff_on_stage", Map.of("staffId", "RN-3", "stage", "IMAGING", "minutes", 60,
+                                    "reason", "trying an X-ray the nurse cannot do"))),
+                            1_000, 100) : new Turn("Nothing more to do.", List.of(), 1_000, 20);
+                }
+
+                @Override
+                public Turn sendResults(List<ToolOutcome> r) {
+                    outcomes.addAll(r);
+                    return new Turn("Kept RN-3 on discharges and paged the on-call doctor.", List.of(), 1_000, 30);
+                }
+            };
+        }
+    }
+
+    @Test
+    void inAFreeRunTheAgentStartsByItselfAndItsActionsAreCheckedAndLogged() {
+        String manager = login("manager@clinic.local", "manager123");
+        LeverBrain brain = new LeverBrain();
+        loop.useForTests(brain);
+        ed.setAgentAutoStart(true);
+        try {
+            JsonNode started = call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1000, "traffic", 1.8, "diagnostics", "SEQUENTIAL",
+                    "advisor", "OFF", "autoTick", false, "mirrorDiagnostics", "SMART", "mirrorAdvisor", "AUTO"), JsonNode.class);
+            long b = started.path("mirrorRunId").asLong(), c = started.path("agentRunId").asLong();
+            assertThat(c).as("the agent's day starts with the day, no manager needed").isPositive().isNotEqualTo(b);
+            assertThat(call(manager, HttpMethod.GET, "/api/ed/agent", null, JsonNode.class).path("on").asBoolean()).isTrue();
+            call(manager, HttpMethod.POST, "/api/ed/runs/step?minutes=600", null, JsonNode.class);
+
+            assertThat(brain.wakes).isGreaterThanOrEqualTo(1);
+            assertThat(brain.outcomes).hasSize(3);
+            assertThat(brain.outcomes.get(0).isError()).as(brain.outcomes.get(0).content()).isFalse();
+            assertThat(brain.outcomes.get(2).isError()).as("an X-ray by a nurse is refused").isTrue();
+            assertThat(brain.outcomes.get(2).content()).contains("not qualified");
+            assertThat(jdbc.queryForList("select tool || ':' || executed from ai_actions where tool in ('ED_FOCUS_STAFF', 'ED_PAGE_ON_CALL') order by id",
+                    String.class)).hasSize(3).contains("ED_FOCUS_STAFF:true", "ED_FOCUS_STAFF:false");
+            assertThat(agentEvents(manager, c, "Kept ")).as(agentDetails(manager, c)).isEqualTo(1);
+            assertThat(agentEvents(manager, b, null)).isZero();
+        } finally {
+            ed.setAgentAutoStart(false);
+        }
+    }
+
     @Test
     void anExpensiveAgentIsStoppedByTheRunCap() {
         String manager = login("manager@clinic.local", "manager123");
-        call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1, "traffic", 1.4, "diagnostics", "SEQUENTIAL",
+        // Heavy traffic, so queues form often enough for the agent to keep waking until the cap stops it.
+        call(manager, HttpMethod.POST, "/api/ed/runs", Map.of("seed", 1, "traffic", 1.8, "diagnostics", "SEQUENTIAL",
                 "advisor", "OFF", "autoTick", false, "mirrorDiagnostics", "SMART", "mirrorAdvisor", "OFF"), JsonNode.class);
         FakeBrain brain = new FakeBrain(60_000); // about $0.006 a turn
         loop.useForTests(brain);
@@ -138,6 +204,24 @@ class EdAgentLoopTest extends PostgresIntegrationTest {
         assertThat(status.path("costUsd").asDouble()).isLessThanOrEqualTo(EdService.AGENT_RUN_CAP_USD);
         assertThat(status.path("on").asBoolean()).isFalse();
         assertThat(status.path("note").asText()).contains("spending cap");
+    }
+
+    private String agentDetails(String token, long runId) {
+        StringBuilder b = new StringBuilder();
+        for (JsonNode e : call(token, HttpMethod.GET, "/api/ed/runs/" + runId + "/events?limit=5000", null, JsonNode.class)) {
+            if ("AGENT".equals(e.path("actor").asText())) b.append(e.path("type").asText()).append(": ").append(e.path("detail").asText()).append('\n');
+        }
+        return b.toString();
+    }
+
+    /** AGENT events of a run, read live through the API (stored in the database only when the day ends). */
+    private int agentEvents(String token, long runId, String detailStart) {
+        JsonNode events = call(token, HttpMethod.GET, "/api/ed/runs/" + runId + "/events?limit=5000", null, JsonNode.class);
+        int n = 0;
+        for (JsonNode e : events) {
+            if ("AGENT".equals(e.path("actor").asText()) && (detailStart == null || e.path("detail").asText().startsWith(detailStart))) n++;
+        }
+        return n;
     }
 
     private String login(String email, String password) {

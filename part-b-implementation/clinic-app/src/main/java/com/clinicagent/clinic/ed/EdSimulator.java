@@ -15,6 +15,7 @@ import com.clinicagent.clinic.ed.EdRecords.StageStatus;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,7 +59,7 @@ public final class EdSimulator {
                                String busyStage, int busyMinutes) {
     }
 
-    private enum EvType { ARRIVAL, STAGE_END, AVAILABILITY, WALKOUT_DUE, ADVISOR_CHECK, ROUTE_LAPSE }
+    private enum EvType { ARRIVAL, STAGE_END, AVAILABILITY, WALKOUT_DUE, ADVISOR_CHECK, ROUTE_LAPSE, PAGE_ACK, PAGE_ARRIVE, FOCUS_END }
 
     private record Ev(int time, long seq, EvType type, PatientInput input, Pat patient, Stg stage, String resource,
                       boolean available, String note) {
@@ -162,6 +163,24 @@ public final class EdSimulator {
     private boolean advisorEpisode;
     private String lastAdvisorBlock;
 
+    // On-call paging (AUTO advisor only): who is paged, on the way or on site, and in which room.
+    private enum OnCallState { PAGED, ON_THE_WAY, ON_SITE }
+    private final Map<String, OnCallState> onCallState = new LinkedHashMap<>();
+    /** Staff the AI agent asked to work on one stage only, until a time (staff id → focus). */
+    private final Map<String, Focus> focus = new LinkedHashMap<>();
+
+    private record Focus(String stage, int until) {
+    }
+
+    /** Shortest and longest time the AI agent may keep a person on one stage. */
+    public static final int FOCUS_MIN_MINUTES = 15;
+    public static final int FOCUS_MAX_MINUTES = 180;
+    private final Map<String, String> onCallRoom = new HashMap<>();
+    private final Map<String, Integer> onCallArrived = new HashMap<>();
+    private int alertNo;
+    private boolean alertOpen;
+    private int quietSince = -1;
+
     public EdSimulator(EdConfig config, EdInputs inputs, Policy policy) {
         if (!config.hash().equals(inputs.configHash())) {
             throw new IllegalArgumentException("inputs were generated for another config");
@@ -171,7 +190,7 @@ public final class EdSimulator {
         this.policy = policy;
         this.horizon = config.clock().horizonMinutes();
         for (EdConfig.Staff s : config.staff()) {
-            resources.put(s.id(), new Res(s.id(), s.label(), true, List.copyOf(s.qualifications()), null, false, true));
+            resources.put(s.id(), new Res(s.id(), s.label(), true, List.copyOf(s.qualifications()), null, s.isOnCall(), !s.isOnCall()));
         }
         for (EdConfig.Station s : config.stations()) {
             resources.put(s.id(), new Res(s.id(), config.who(s.id()), false, List.of(), s.type(), s.isStandby(), s.initiallyOpen()));
@@ -209,6 +228,11 @@ public final class EdSimulator {
     }
 
     /** Plays the whole day up to the horizon. */
+    /** Events recorded so far, from {@code index} on (for forwarding pages to a pager as they happen). */
+    public List<EventRecord> eventsFrom(int index) {
+        return index >= log.size() ? List.of() : List.copyOf(log.subList(index, log.size()));
+    }
+
     public EdSimulator runToEnd() {
         advanceTo(horizon);
         return this;
@@ -290,10 +314,10 @@ public final class EdSimulator {
         p.preferredUntil = now + ROUTE_HOLD_LIMIT_MINUTES;
         p.preferredBy = actor;
         push(new Ev(p.preferredUntil, 0, EvType.ROUTE_LAPSE, null, p, null, null, false, null));
-        record("ACTION_EXECUTED", p.in.id(), s.code, null, actor, "Routed %s: %s first, until %s. Reason: %s".formatted(
+        record("ACTION_EXECUTED", p.in.id(), s.code, null, actor, "Routed patient %s: %s first, until %s. Reason: %s".formatted(
                 p.in.id(), s.def.label(), clockOf(p.preferredUntil), reason.strip()));
         settle();
-        return new ActionResult(true, "%s goes to %s next (request lasts until %s)".formatted(p.in.id(), s.def.label(),
+        return new ActionResult(true, "Patient %s goes to %s next (request lasts until %s)".formatted(p.in.id(), s.def.label(),
                 clockOf(p.preferredUntil)));
     }
 
@@ -308,6 +332,92 @@ public final class EdSimulator {
         if (rejection.isPresent()) return new ActionResult(false, rejection.get());
         record("SUGGESTION", null, null, null, actor, text.strip());
         return new ActionResult(true, "Suggestion recorded for staff review");
+    }
+
+    /**
+     * Keeps one person on one stage for a while (the AI agent's tool): they take only that stage, and
+     * take it before anyone else. For example a nurse kept on discharges while beds are blocked.
+     * It changes who does a stage, never what a patient needs or the order of urgency.
+     */
+    public ActionResult focusStaff(String staffId, String stageCode, Integer minutes, String actor, String reason) {
+        Res r = staffId == null ? null : resources.get(staffId.strip());
+        EdConfig.StageDef def = stageCode == null ? null : config.stages().get(stageCode.strip());
+        Optional<String> rejection = EdActionValidator.reason(reason).or(() -> {
+            if (finished()) return Optional.of("the day is over");
+            if (r == null || !r.staff) return Optional.of("no staff member " + staffId);
+            if (!r.available || r.goingOff) return Optional.of(r.name + " is not on shift");
+            if (onCallRoom.containsKey(r.id)) return Optional.of(r.name + " is on call and works in their own room");
+            if (def == null || def.kind() != Kind.SERVICE || def.qualification() == null)
+                return Optional.of(stageCode + " is not a stage that staff do");
+            if (!r.qualifications.contains(def.qualification()))
+                return Optional.of(r.name + " is not qualified for " + def.label());
+            if (minutes == null || minutes < FOCUS_MIN_MINUTES || minutes > FOCUS_MAX_MINUTES)
+                return Optional.of("minutes must be between %d and %d".formatted(FOCUS_MIN_MINUTES, FOCUS_MAX_MINUTES));
+            return Optional.empty();
+        });
+        if (rejection.isPresent()) {
+            record("ACTION_REJECTED", null, stageCode, staffId, actor,
+                    "keep %s on %s rejected: %s".formatted(staffId, stageCode, rejection.get()));
+            return new ActionResult(false, rejection.get());
+        }
+        int until = now + minutes;
+        String code = stageCode.strip();
+        focus.put(r.id, new Focus(code, until));
+        push(new Ev(until, 0, EvType.FOCUS_END, null, null, null, r.id, false, null));
+        record("ACTION_EXECUTED", null, code, r.id, actor, "Kept %s on %s only, until %s. Reason: %s".formatted(
+                r.name, def.label().toLowerCase(), clockOf(until), reason.strip()));
+        settle();
+        return new ActionResult(true, "%s works only on %s until %s".formatted(r.name, def.label().toLowerCase(), clockOf(until)));
+    }
+
+    /**
+     * Pages the next on-call doctor now (the AI agent's tool), before the AI engine's own thresholds
+     * would. Rejected unless someone is waiting for that doctor's stage and a doctor and a room are free.
+     */
+    public ActionResult pageOnCall(String actor, String reason) {
+        EdConfig.OnCall oc = config.onCall();
+        Res doctor = oc == null ? null : resources.values().stream().filter(r -> r.staff && r.standby && !r.available
+                && !onCallState.containsKey(r.id) && r.qualifications.contains(config.stage(oc.stage()).qualification()))
+                .findFirst().orElse(null);
+        String room = oc == null ? null : oc.rooms().stream().filter(id -> !resources.get(id).available && !onCallRoom.containsValue(id))
+                .findFirst().orElse(null);
+        long waiting = oc == null ? 0 : waitingStages().stream().filter(c -> c.stage.code.equals(oc.stage())).count();
+        Optional<String> rejection = EdActionValidator.reason(reason).or(() -> {
+            if (finished()) return Optional.of("the day is over");
+            if (oc == null) return Optional.of("this ED has no on-call doctors");
+            if (waiting == 0) return Optional.of("nobody is waiting for " + config.stage(oc.stage()).label().toLowerCase());
+            if (doctor == null) return Optional.of("every on-call doctor is already paged");
+            if (room == null) return Optional.of("no overflow room is free");
+            return Optional.empty();
+        });
+        if (rejection.isPresent()) {
+            record("ACTION_REJECTED", null, oc == null ? null : oc.stage(), null, actor, "page on-call rejected: " + rejection.get());
+            return new ActionResult(false, rejection.get());
+        }
+        sendPage(doctor, room, "%d waiting for %s. Reason: %s".formatted(waiting, config.stage(oc.stage()).label().toLowerCase(),
+                reason.strip()), actor);
+        record("ACTION_EXECUTED", null, oc.stage(), doctor.id, actor, "Paged %s to %s. Reason: %s".formatted(plain(doctor.id),
+                plain(room), reason.strip()));
+        settle();
+        return new ActionResult(true, "Paged %s, arrives at %s in %s".formatted(plain(doctor.id),
+                clockOf(now + oc.travelMinutes()), plain(room)));
+    }
+
+    /** What the AI agent needs to know beyond the flow: on-call doctors and who is kept on one stage. */
+    public List<String> agentFacts() {
+        List<String> facts = new ArrayList<>();
+        EdConfig.OnCall oc = config.onCall();
+        if (oc != null) {
+            resources.values().stream().filter(r -> r.staff && r.standby).forEach(r -> {
+                OnCallState st = onCallState.get(r.id);
+                facts.add("On call %s (%s): %s".formatted(r.id, r.name, st == null ? "at home, can be paged"
+                        : st == OnCallState.ON_SITE ? "on site in " + plain(onCallRoom.get(r.id)) : st.name().toLowerCase().replace('_', ' ')));
+            });
+        }
+        focus.forEach((id, f) -> {
+            if (f.until() > now) facts.add("%s kept on %s until %s".formatted(id, f.stage(), clockOf(f.until())));
+        });
+        return facts;
     }
 
     /** The open-station checks against the state right now, without changing anything. */
@@ -334,7 +444,7 @@ public final class EdSimulator {
             record("ACTION_REJECTED", null, null, stationId, actor,
                     "open %s rejected: %s. Reason given: %s".formatted(stationId, rejection.get(), reason == null ? "" : reason.strip()));
             record("REVIEW_REQUESTED", null, null, stationId, actor,
-                    "Not executed; recorded for staff review: open %s (%s)".formatted(stationId, rejection.get()));
+                    "Not executed, recorded for staff review: open %s (%s)".formatted(stationId, rejection.get()));
             return new ActionResult(false, rejection.get());
         }
         Res station = resources.get(stationId);
@@ -361,6 +471,28 @@ public final class EdSimulator {
             case ADVISOR_CHECK -> advisorDue = true;
             case ROUTE_LAPSE -> {
                 // Nothing to do: the settle after this minute lets the lapsed request go.
+            }
+            case FOCUS_END -> {
+                Focus f = focus.get(ev.resource());
+                if (f != null && f.until() <= now) {
+                    focus.remove(ev.resource());
+                    record("FOCUS_ENDED", null, f.stage(), ev.resource(), "AGENT", "%s is back on all their usual work"
+                            .formatted(plain(ev.resource())));
+                }
+            }
+            case PAGE_ACK -> {
+                onCallState.put(ev.resource(), OnCallState.ON_THE_WAY);
+                record("PAGE_ACKED", null, null, ev.resource(), "ADVISOR", "%s acknowledged alert #%d: on the way to %s, arrives at %s"
+                        .formatted(plain(ev.resource()), alertNo, plain(ev.note()),
+                                clockOf(now + config.onCall().travelMinutes() - config.onCall().ackMinutes())));
+            }
+            case PAGE_ARRIVE -> {
+                onCallState.put(ev.resource(), OnCallState.ON_SITE);
+                onCallArrived.put(ev.resource(), now);
+                applyAvailability(resources.get(ev.note()), true, "ADVISOR", "opened for the on-call doctor");
+                applyAvailability(resources.get(ev.resource()), true, "ADVISOR", "on call, arrived");
+                record("PAGE_ARRIVED", null, null, ev.resource(), "ADVISOR", "%s arrived at %s and is seeing patients"
+                        .formatted(plain(ev.resource()), plain(ev.note())));
             }
         }
     }
@@ -419,7 +551,7 @@ public final class EdSimulator {
         } else if (r.busyWith != null) {
             r.goingOff = true;
             record("RESOURCE_GOING_OFF", null, null, r.id, actor,
-                    r.name + " goes off after finishing " + r.busyWith.in.id() + why);
+                    r.name + " goes off after finishing patient " + r.busyWith.in.id() + why);
         } else if (r.available) {
             r.available = false;
             record("RESOURCE_UNAVAILABLE", null, null, r.id, actor, r.name + " is unavailable" + why);
@@ -464,7 +596,7 @@ public final class EdSimulator {
         boolean overlap = policy.diagnostics() != EdRecords.Diagnostics.SEQUENTIAL;
         if (overlap && !allowed && notedSerialGroups.add(group)) {
             record("POLICY_NOTE", null, null, null, "SYSTEM", policy.diagnostics()
-                    + " policy requested but group " + group + " does not allow parallel work; it runs serially");
+                    + " policy requested but group " + group + " does not allow parallel work, it runs serially");
         }
         return overlap && allowed;
     }
@@ -519,13 +651,39 @@ public final class EdSimulator {
         if (advisorDue) {
             advisorDue = false;
             if (advisorCheck()) schedule();
+            onCallCheck();
         }
         exceptions();
     }
 
+    /**
+     * Under the AUTO advisor (the AI engine acts by itself), a level 3-5 patient who has not yet seen a
+     * clinician and has waited at least this share of the shortest synthetic patience of their level is
+     * served ahead of level 3+ patients, never ahead of levels 1-2. The engine only knows the level's
+     * configured range, not the patient's own patience. Without it, faster diagnostics bring second
+     * doctor visits forward and the lower levels wait until they walk out.
+     */
+    static final double NEAR_WALKOUT_SHARE = 0.7;
+
+    /** Queue rank: the level, or 2.5 (after levels 1-2, before level 3) for a patient near walking out. */
+    private double rank(Pat p) {
+        return nearWalkout(p) ? 2.5 : p.in.level();
+    }
+
+    private boolean nearWalkout(Pat p) {
+        if (policy.advisor() != EdRecords.AdvisorMode.AUTO || p.firstClinician != null || p.in.level() < 3) return false;
+        EdConfig.Range patience = config.levels().stream().filter(l -> l.level() == p.in.level()).findFirst()
+                .map(EdConfig.Level::patienceMinutes).orElse(null);
+        return patience != null && now - p.in.arrivalMinute() >= NEAR_WALKOUT_SHARE * patience.min();
+    }
+
+    private final java.util.Set<String> raisedLogged = new java.util.HashSet<>();
+
     private void schedule() {
         List<Candidate> candidates = waitingStages();
-        candidates.sort(Comparator.comparingInt((Candidate c) -> c.patient.in.level())
+        Map<Pat, Double> ranks = new HashMap<>();
+        for (Candidate c : candidates) ranks.computeIfAbsent(c.patient, this::rank);
+        candidates.sort(Comparator.comparingDouble((Candidate c) -> ranks.get(c.patient))
                 .thenComparingInt(c -> c.stage.ready)
                 .thenComparingInt(c -> c.patient.index)
                 .thenComparingInt(c -> c.stage.order));
@@ -542,9 +700,16 @@ public final class EdSimulator {
                 s.delayReason = decision.why();
                 continue;
             }
-            Res person = firstFree(r -> r.staff && r.qualifications.contains(s.def.qualification()));
-            Res station = s.def.stationType() == null ? null
-                    : firstFree(r -> !r.staff && s.def.stationType().equals(r.type));
+            Res person = pickPerson(s.def.qualification(), s.code);
+            Res station = stationFor(person, s.def.stationType());
+            if (person != null && s.def.stationType() != null && station == null) {
+                // The only free room of this type may be an on-call doctor's: then that doctor takes the patient.
+                Res onCall = onCallDoctorWithFreeRoom(s.def.qualification(), s.def.stationType());
+                if (onCall != null) {
+                    person = onCall;
+                    station = resources.get(onCallRoom.get(onCall.id));
+                }
+            }
             if (person == null || (s.def.stationType() != null && station == null)) {
                 s.delayReason = blockedReason(s.def, person == null, s.def.stationType() != null && station == null);
                 continue;
@@ -561,6 +726,15 @@ public final class EdSimulator {
             }
             p.inService = s;
             if (decision.stage() == s) routed(p, s, decision);
+            if (ranks.get(p) < p.in.level()) {
+                long passed = candidates.stream().filter(o -> o.patient != p && o.stage.status == StageStatus.WAITING
+                        && o.stage.code.equals(s.code) && o.patient.in.level() < p.in.level() && ranks.get(o.patient) > ranks.get(p)).count();
+                if (passed > 0 && raisedLogged.add(p.in.id() + ":" + s.code)) {
+                    record("PRIORITY_RAISED", p.in.id(), s.code, person.id, "ADVISOR",
+                            "Saw patient %s (level %d, waiting %d min, close to walking out) for %s before %d higher-priority patient%s who could wait"
+                                    .formatted(p.in.id(), p.in.level(), now - p.in.arrivalMinute(), s.def.label(), passed, passed == 1 ? "" : "s"));
+                }
+            }
             int minutes = p.in.minutes().get(s.code);
             if (EdConfig.TRIAGE.equals(s.def.milestone()) && p.triageStart == null) p.triageStart = now;
             if (EdConfig.FIRST_CLINICIAN.equals(s.def.milestone()) && p.firstClinician == null) p.firstClinician = now;
@@ -636,7 +810,7 @@ public final class EdSimulator {
                 bestScore = score;
             }
         }
-        String detail = "%s first (%s; all free now)".formatted(best.def.label(), String.join("; ", estimates));
+        String detail = "%s first (%s · all free now)".formatted(best.def.label(), String.join(" · ", estimates));
         return new Decision(best, "smart order: " + best.def.label() + " first, the group is estimated to finish earlier",
                 "SMART_ORDER", detail);
     }
@@ -786,6 +960,59 @@ public final class EdSimulator {
         return ofDay == 24 * 60 ? "24:00" : config.clock().startTime().plusMinutes(minute).toString();
     }
 
+    /**
+     * Who does a stage. Normally the first free qualified person in config order. Under the AUTO advisor
+     * (the AI engine acts by itself) the free qualified person with the fewest other skills goes first,
+     * so people with scarce skills stay free for them: a nurse who can also triage is not used for vital
+     * signs or a discharge while a nurse who cannot triage is free.
+     */
+    private Res pickPerson(String qualification, String stage) {
+        // Someone the AI agent kept on this stage goes first, and does nothing else until the focus ends.
+        Res focused = firstFree(r -> r.staff && r.qualifications.contains(qualification) && stage.equals(focusOf(r.id)));
+        if (focused != null) return focused;
+        if (policy.advisor() != EdRecords.AdvisorMode.AUTO)
+            return firstFree(r -> r.staff && r.qualifications.contains(qualification) && focusOf(r.id) == null);
+        Res best = null;
+        for (Res r : resources.values()) {
+            if (!r.staff || !r.free() || !r.qualifications.contains(qualification) || focusOf(r.id) != null) continue;
+            if (best == null || r.qualifications.size() < best.qualifications.size()) best = r;
+        }
+        return best;
+    }
+
+    /** The stage a person is kept on right now, or null. */
+    private String focusOf(String staffId) {
+        Focus f = focus.get(staffId);
+        return f == null || f.until() <= now ? null : f.stage();
+    }
+
+    /**
+     * The room for a stage: an on-call doctor works in the room they were paged to; nobody else uses
+     * that room while they are there.
+     */
+    private Res stationFor(Res person, String type) {
+        if (type == null) return null;
+        String own = person == null ? null : heldRoom(person.id);
+        if (own != null && type.equals(resources.get(own).type) && resources.get(own).free()) return resources.get(own);
+        Set<String> held = new HashSet<>();
+        onCallRoom.keySet().forEach(d -> { String h = heldRoom(d); if (h != null) held.add(h); });
+        return firstFree(r -> !r.staff && type.equals(r.type) && !held.contains(r.id));
+    }
+
+    private String heldRoom(String doctorId) {
+        return onCallState.get(doctorId) == OnCallState.ON_SITE ? onCallRoom.get(doctorId) : null;
+    }
+
+    private Res onCallDoctorWithFreeRoom(String qualification, String type) {
+        for (String d : onCallRoom.keySet()) {
+            String room = heldRoom(d);
+            Res doctor = resources.get(d);
+            if (room != null && doctor.free() && doctor.qualifications.contains(qualification)
+                    && type.equals(resources.get(room).type) && resources.get(room).free()) return doctor;
+        }
+        return null;
+    }
+
     private Res firstFree(java.util.function.Predicate<Res> eligible) {
         for (Res r : resources.values()) {
             if (eligible.test(r) && r.free()) return r;
@@ -800,24 +1027,24 @@ public final class EdSimulator {
                     .filter(r -> r.staff && r.qualifications.contains(def.qualification())).toList();
             List<Res> onShift = eligible.stream().filter(r -> r.available).toList();
             if (onShift.isEmpty()) {
-                reasons.add("no %s-qualified staff on shift (unavailable: %s); no eligible alternative".formatted(
+                reasons.add("no %s-qualified staff on shift (unavailable: %s), no eligible alternative".formatted(
                         def.qualification(), ids(eligible)));
             } else {
                 reasons.add("all %d %s-qualified staff busy: %s".formatted(onShift.size(), def.qualification(),
                         onShift.stream().map(r -> r.name + (r.busyStage == null ? ""
-                                        : " with " + r.busyWith.in.id() + " on " + config.stage(r.busyStage.code).label()))
-                                .collect(Collectors.joining("; "))));
+                                        : " with patient " + r.busyWith.in.id() + " on " + config.stage(r.busyStage.code).label()))
+                                .collect(Collectors.joining(" · "))));
             }
         }
         if (noStation) {
             List<Res> ofType = resources.values().stream().filter(r -> !r.staff && def.stationType().equals(r.type)).toList();
             List<Res> open = ofType.stream().filter(r -> r.available).toList();
             List<Res> closedStandby = ofType.stream().filter(r -> !r.available && r.standby).toList();
-            String standby = closedStandby.isEmpty() ? "" : "; standby " + ids(closedStandby) + " closed";
+            String standby = closedStandby.isEmpty() ? "" : ", standby " + ids(closedStandby) + " closed";
             reasons.add(open.isEmpty() ? "no %s open%s".formatted(def.stationType(), standby)
                     : "all %d open %s busy: %s%s".formatted(open.size(), def.stationType(), ids(open), standby));
         }
-        return String.join("; ", reasons);
+        return String.join(" · ", reasons);
     }
 
     private static String ids(List<Res> list) {
@@ -860,7 +1087,7 @@ public final class EdSimulator {
         }
         for (var e : blocked.entrySet()) {
             if (openExceptions.add(e.getKey())) {
-                record("EXCEPTION", null, null, null, "SYSTEM", "%s; %d stage(s) waiting. Queue left intact: no eligible alternative."
+                record("EXCEPTION", null, null, null, "SYSTEM", "%s, %d stage(s) waiting. Queue left intact: no eligible alternative."
                         .formatted(messages.get(e.getKey()), e.getValue()));
             }
         }
@@ -870,6 +1097,86 @@ public final class EdSimulator {
                 record("EXCEPTION_CLEARED", null, null, null, "SYSTEM", key.substring(key.indexOf(':') + 1) + " available again");
             }
         }
+    }
+
+    /**
+     * Pages on-call doctors like an on-call escalation tool (Opsgenie-style): opens an alert and pages
+     * the next on-call doctor to a named overflow room when too many wait (or wait too long) for
+     * {@code onCall.stage}; escalates to the next doctor if the queue is still long well after the last
+     * one arrived; releases them one at a time once the queue has been empty for a while. AUTO only.
+     */
+    /** A person's or room's plain name for page texts: "Dr. Eli Cohen", "Exam bay 4 (overflow)". */
+    private String plain(String id) {
+        return config.staff().stream().filter(st -> st.id().equals(id)).map(EdConfig.Staff::name).findFirst()
+                .or(() -> config.stations().stream().filter(st -> st.id().equals(id)).map(EdConfig.Station::name).findFirst())
+                .orElse(id);
+    }
+
+    private void onCallCheck() {
+        EdConfig.OnCall oc = config.onCall();
+        if (oc == null || policy.advisor() != EdRecords.AdvisorMode.AUTO) return;
+        List<Candidate> waiting = waitingStages().stream().filter(c -> c.stage.code.equals(oc.stage()) && c.patient.inService == null).toList();
+        int queued = waiting.size();
+        int oldest = waiting.stream().mapToInt(c -> now - c.stage.ready).max().orElse(0);
+        String stageLabel = config.stage(oc.stage()).label().toLowerCase();
+        if (queued >= oc.queueTrigger() || (queued > 0 && oldest >= oc.waitTriggerMinutes())) {
+            quietSince = -1;
+            if (onCallState.values().stream().anyMatch(st -> st != OnCallState.ON_SITE)) return;
+            int lastArrival = onCallArrived.values().stream().max(Integer::compare).orElse(-1);
+            if (!onCallState.isEmpty() && now - lastArrival < oc.escalateAfterMinutes()) return;
+            Res doctor = resources.values().stream().filter(r -> r.staff && r.standby && !r.available
+                    && !onCallState.containsKey(r.id) && r.qualifications.contains(config.stage(oc.stage()).qualification()))
+                    .findFirst().orElse(null);
+            String room = oc.rooms().stream().filter(id -> !resources.get(id).available && !onCallRoom.containsValue(id))
+                    .findFirst().orElse(null);
+            if (doctor == null || room == null) return;
+            sendPage(doctor, room, "%d waiting for %s, longest %d min".formatted(queued, stageLabel, oldest), "ADVISOR");
+            return;
+        }
+        if (queued > 0) {
+            quietSince = -1;
+            return;
+        }
+        if (quietSince < 0) quietSince = now;
+        if (now - quietSince < oc.quietMinutes()) return;
+        String release = onCallState.entrySet().stream()
+                .filter(e -> e.getValue() == OnCallState.ON_SITE && now - onCallArrived.get(e.getKey()) >= oc.minimumMinutes())
+                .map(Map.Entry::getKey).max(Comparator.comparingInt(onCallArrived::get)).orElse(null);
+        if (release == null) return;
+        Res doctor = resources.get(release);
+        Res room = resources.get(onCallRoom.get(release));
+        record("PAGE_RELEASED", null, oc.stage(), release, "ADVISOR", "%s released after %d min: nobody has waited for %s for %d min, %s closes"
+                .formatted(plain(doctor.id), now - onCallArrived.get(release), stageLabel, now - quietSince, plain(room.id)));
+        applyAvailability(doctor, false, "ADVISOR", "on call, released");
+        applyAvailability(room, false, "ADVISOR", "overflow room closed");
+        onCallState.remove(release);
+        onCallRoom.remove(release);
+        onCallArrived.remove(release);
+        quietSince = now;
+        if (onCallState.isEmpty()) {
+            alertOpen = false;
+            record("PAGE_CLOSED", null, oc.stage(), null, "ADVISOR", "Alert #%d closed: queue cleared, all on-call doctors released".formatted(alertNo));
+        }
+    }
+
+    private void sendPage(Res doctor, String room, String why, String actor) {
+        EdConfig.OnCall oc = config.onCall();
+        String stageLabel = config.stage(oc.stage()).label().toLowerCase();
+        boolean escalation = alertOpen;
+        if (!alertOpen) {
+            alertOpen = true;
+            alertNo++;
+            record("PAGE_ALERT", null, oc.stage(), null, actor, "Alert #%d opened (P2): %s".formatted(alertNo, why));
+        }
+        int level = onCallState.size() + 1;
+        record(escalation ? "PAGE_ESCALATED" : "PAGE_SENT", null, oc.stage(), doctor.id, actor,
+                "%s%s, on call (level %d): go to %s to help with %s. %s".formatted(
+                        escalation ? "Alert #%d escalated, still %s after the last doctor arrived. ".formatted(alertNo, why) : "",
+                        plain(doctor.id), level, plain(room), stageLabel, escalation ? "" : why.substring(0, 1).toUpperCase() + why.substring(1) + "."));
+        onCallState.put(doctor.id, OnCallState.PAGED);
+        onCallRoom.put(doctor.id, room);
+        push(new Ev(now + oc.ackMinutes(), 0, EvType.PAGE_ACK, null, null, null, doctor.id, false, room));
+        push(new Ev(now + oc.travelMinutes(), 0, EvType.PAGE_ARRIVE, null, null, null, doctor.id, false, room));
     }
 
     /** The deterministic advisor. Returns true if it changed the state. */
@@ -919,7 +1226,7 @@ public final class EdSimulator {
         List<StageRecord> ss = new ArrayList<>();
         for (Pat p : patients) {
             ps.add(new PatientRecord(p.in.id(), p.in.level(), p.in.pathway(), p.routeRevealed, p.in.arrivalMinute(),
-                    p.triageStart, p.firstClinician, p.departed, p.outcome));
+                    p.triageStart, p.firstClinician, p.departed, p.outcome, p.in.reason()));
             for (Stg s : p.stages) {
                 ss.add(new StageRecord(p.in.id(), s.code, s.order, s.status, s.prerequisites, s.ready, s.started, s.ended,
                         s.staffId, s.stationId, s.delayReason));

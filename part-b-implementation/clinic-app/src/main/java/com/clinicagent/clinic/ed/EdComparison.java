@@ -65,6 +65,7 @@ public final class EdComparison {
             new Slice("All patients", p -> true),
             new Slice("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway())),
             new Slice("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway())),
+            new Slice("Route: X-ray only", p -> EdInputs.XRAY_ONLY.equals(p.pathway())),
             new Slice("Priority levels 1–2", p -> p.level() <= 2),
             new Slice("Priority level 3", p -> p.level() == 3),
             new Slice("Priority levels 4–5", p -> p.level() >= 4));
@@ -231,10 +232,10 @@ public final class EdComparison {
     private static List<String> limitations() {
         return List.of(
                 "Synthetic model: every arrival rate, duration, capacity and target is a demonstration value, not data from a hospital. Results say nothing about a real ED.",
-                "Policies can change who walks out, so the completed-visit populations of the two arms can differ; the paired rows compare only patients who completed under both.",
-                "Medians and p90s are descriptive. No significance test is applied; with few seeds a difference can be noise.",
-                "Priority is strict by synthetic level; there is no ageing, so low levels can wait long under congestion.",
-                "Exam bays are held only during assessments, not for the whole stay; the return trip from imaging is inside the X-ray time.",
-                "One configuration only; results depend on it and on the seeds listed.");
+                "Policies can change who walks out, so the completed-visit populations of the two arms can differ, the paired rows compare only patients who completed under both.",
+                "Medians and p90s are descriptive. No significance test is applied, with few seeds a difference can be noise.",
+                "Priority is strict by synthetic level, there is no ageing, so low levels can wait long under congestion.",
+                "Exam bays are held only during assessments, not for the whole stay, the return trip from imaging is inside the X-ray time.",
+                "One configuration only, results depend on it and on the seeds listed.");
     }
 }
