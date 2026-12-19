@@ -529,6 +529,25 @@ class EdSimulatorTest {
     }
 
     @Test
+    void theAgentCannotKeepAwayEveryoneWhoDoesAStage() {
+        EdConfig config = demo();
+        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));
+        sim.advanceTo(300);
+        assertThat(sim.focusStaff("RN-1", "DISCHARGE", 60, "AGENT", "discharges are queueing").executed()).isTrue();
+        // RN-2 is now the only triage nurse left: keeping them on discharges too would stop triage.
+        assertThat(sim.focusStaff("RN-2", "DISCHARGE", 60, "AGENT", "discharges are queueing").message())
+                .contains("nobody else on shift could do").contains("triage");
+    }
+
+    @Test
+    void theAgentCannotPageOnADayWithoutTheAiEngine() {
+        EdConfig config = demo();
+        EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), SEQUENTIAL);
+        sim.advanceTo(600);
+        assertThat(sim.pageOnCall("AGENT", "many patients are waiting for a doctor").message()).contains("released only by the AI engine");
+    }
+
+    @Test
     void aNurseKeptOnDischargesDoesOnlyDischargesUntilTheFocusEnds() {
         EdConfig config = demo();
         EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, 1000, 1.8), new Policy(Diagnostics.SMART, AdvisorMode.AUTO));

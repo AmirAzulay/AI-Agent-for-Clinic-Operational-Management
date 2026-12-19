@@ -197,7 +197,7 @@ public class EdService {
                 log.info("ED run {} mirrors run {} (same patients) with policy {}", l.mirrorRunId, runId, request.mirror());
             }
             live = l;
-            if (agentAutoStart && agent != null && agent.unavailableReason().isEmpty()
+            if (agentAutoStart && l.mirror != null && agent != null && agent.unavailableReason().isEmpty()
                     && agentCostToday() < AGENT_DAY_CAP_USD - AGENT_MIN_WAKE_BUDGET_USD) {
                 turnAgentOn(l, "free run");
             }

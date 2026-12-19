@@ -353,6 +353,8 @@ public final class EdSimulator {
                 return Optional.of(r.name + " is not qualified for " + def.label());
             if (minutes == null || minutes < FOCUS_MIN_MINUTES || minutes > FOCUS_MAX_MINUTES)
                 return Optional.of("minutes must be between %d and %d".formatted(FOCUS_MIN_MINUTES, FOCUS_MAX_MINUTES));
+            String left = stageLeftWithNobody(r, stageCode.strip());
+            if (left != null) return Optional.of("nobody else on shift could do " + left + " meanwhile");
             return Optional.empty();
         });
         if (rejection.isPresent()) {
@@ -374,6 +376,20 @@ public final class EdSimulator {
      * Pages the next on-call doctor now (the AI agent's tool), before the AI engine's own thresholds
      * would. Rejected unless someone is waiting for that doctor's stage and a doctor and a room are free.
      */
+    /** A stage that only this person (among staff on shift and not kept elsewhere) can do, other than the kept one. */
+    private String stageLeftWithNobody(Res person, String keptOn) {
+        for (var e : config.stages().entrySet()) {
+            EdConfig.StageDef d = e.getValue();
+            if (e.getKey().equals(keptOn) || d.kind() != Kind.SERVICE || d.qualification() == null
+                    || !person.qualifications.contains(d.qualification())) continue;
+            boolean someoneElse = resources.values().stream().anyMatch(o -> o != person && o.staff && o.available && !o.goingOff
+                    && !onCallRoom.containsKey(o.id) && o.qualifications.contains(d.qualification())
+                    && (focusOf(o.id) == null || focusOf(o.id).equals(e.getKey())));
+            if (!someoneElse) return d.label().toLowerCase();
+        }
+        return null;
+    }
+
     public ActionResult pageOnCall(String actor, String reason) {
         EdConfig.OnCall oc = config.onCall();
         Res doctor = oc == null ? null : resources.values().stream().filter(r -> r.staff && r.standby && !r.available
@@ -385,6 +401,8 @@ public final class EdSimulator {
         Optional<String> rejection = EdActionValidator.reason(reason).or(() -> {
             if (finished()) return Optional.of("the day is over");
             if (oc == null) return Optional.of("this ED has no on-call doctors");
+            if (policy.advisor() != EdRecords.AdvisorMode.AUTO)
+                return Optional.of("on-call doctors are released only by the AI engine, which is off on this day");
             if (waiting == 0) return Optional.of("nobody is waiting for " + config.stage(oc.stage()).label().toLowerCase());
             if (doctor == null) return Optional.of("every on-call doctor is already paged");
             if (room == null) return Optional.of("no overflow room is free");
