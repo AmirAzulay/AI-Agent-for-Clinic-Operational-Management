@@ -388,6 +388,11 @@ function AgentDay({ token, status, running, isManager, guard, onPatient }: {
 
   if (!agentRun) {
     const newestTips = [...suggestions].reverse()
+    // A wake whose model call failed (rate limit, used-up daily quota) is shown, never counted as "looked".
+    const wakeEvents = events.filter((e) => e.type === 'AGENT_WAKE')
+    const failed = wakeEvents.filter((e) => (e.detail ?? '').includes('The agent call failed'))
+    const lastFailed = failed.length ? wakeParts(failed[failed.length - 1].detail ?? '')?.said ?? failed[failed.length - 1].detail : null
+    const looked = wakes - failed.length
     const tips = all ? newestTips : newestTips.slice(0, 8)
     return (
       <section className="card agent-day" aria-label="AI advisor">
@@ -399,9 +404,10 @@ function AgentDay({ token, status, running, isManager, guard, onPatient }: {
             ED_AGENT_MODEL=gemini-3.1-flash-lite, or ANTHROPIC_API_KEY) in .env and restart the app. Its cost is capped per day.</p>
         ) : (
           <>
-            <h3 className="spaced">Suggestions for the manager <span className="muted small">looked {wakes} time{wakes === 1 ? '' : 's'}
-              · {suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'} · newest first</span></h3>
-            {tips.length === 0 ? <p className="muted">Nothing stood out yet.</p> : (
+            <h3 className="spaced">Suggestions for the manager <span className="muted small">looked {looked} time{looked === 1 ? '' : 's'}
+              {failed.length > 0 && <> · {failed.length} failed</>} · {suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'} · newest first</span></h3>
+            {lastFailed && <p className="error small">{failed.length === wakes ? 'Every call to the model failed' : 'The latest failed call'}: {lastFailed}</p>}
+            {tips.length === 0 ? <p className="muted">{looked > 0 ? 'Nothing stood out yet.' : 'No suggestions: the model could not be reached.'}</p> : (
               <ol className="decisions agent-log">
                 {tips.map((e, i) => (
                   <li key={`${e.minute}-${i}`} className="decision type-suggestion">
