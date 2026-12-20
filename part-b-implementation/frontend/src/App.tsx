@@ -1,3 +1,7 @@
+import yovelPhoto from './team/yovel.jpg'
+import amiPhoto from './team/ami.jpg'
+import nataliPhoto from './team/natali.png'
+import amirPhoto from './team/amir.png'
 import Overview from './Overview'
 import { Brand, Icon } from './Design'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
@@ -40,25 +44,25 @@ const groups = [
 
 const team = [
   {
-    photo:'/team/yovel.jpg', linkedin:'https://www.linkedin.com/in/yovel-katz/',
+    photo:yovelPhoto, linkedin:'https://www.linkedin.com/in/yovel-katz/',
     name:'Yovel Katz', role:'Student Developer',
     title:'Cloud Engineer at AWS Annapurna',
     bio:'Yovel studies software engineering at Braude College of Engineering and has worked as a cloud engineer at AWS Annapurna for a year and a half.',
   },
   {
-    photo:'/team/amir.png', linkedin:'https://www.linkedin.com/in/amir-azulay-a68b87330/',
+    photo:amirPhoto, linkedin:'https://www.linkedin.com/in/amir-azulay-a68b87330/',
     name:'Amir Azulay', role:'Student Developer',
     title:'Backend Developer at Upwind Security',
     bio:'Amir studies software engineering at Braude College of Engineering and works on backend development at Upwind Security.',
   },
   {
-    photo:'/team/natali.png', linkedin:'https://www.linkedin.com/in/natalisoskin/',
+    photo:nataliPhoto, linkedin:'https://www.linkedin.com/in/natalisoskin/',
     name:'Dr. Natali Levi', fullName:'Dr. Natali Levi (Levi-Soskin)', role:'Project Advisor',
     title:'Senior Lecturer in Software Engineering at Braude College of Engineering',
     bio:'Dr. Levi earned her Ph.D. at the Technion and previously worked at Intel and in the Israeli Air Force. She teaches and researches cloud computing, software architecture and model-based systems engineering.',
   },
   {
-    photo:'/team/ami.jpg', linkedin:'https://www.linkedin.com/in/ami-harel-34698b6/',
+    photo:amiPhoto, linkedin:'https://www.linkedin.com/in/ami-harel-34698b6/',
     name:'Ami Harel', role:'Project Mentor',
     title:'CEO of End To End Systems',
     bio:'Ami helps the team define project requirements and understand how patients move through the emergency department. He connects the team with department staff and serves on the board of the Israeli Association for Systems Engineering.',
