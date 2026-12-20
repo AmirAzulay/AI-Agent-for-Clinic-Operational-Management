@@ -1,0 +1,100 @@
+/* ED workspace */
+.site-head>.tabs { grid-template-columns:repeat(5,minmax(0,1fr)) }
+.local-nav { border-bottom:1px solid var(--border); padding-bottom:10px }
+.local-nav .tab { flex-direction:row; padding:9px 15px }
+.content .card { min-width:0; box-shadow:0 4px 12px #15224a05 }
+.content .card h2 { letter-spacing:-.025em }
+.content .table th { padding-block:12px; color:#485a79; background:#f5f7fc; font-size:13px }
+.content .table td { padding-block:11px }
+.content summary { cursor:pointer; font-weight:650 }
+.content .card:has(>.table),.agent-work>*,.resources-page,.map-column { min-width:0; overflow:auto }
+.pipeline { color:#4a5ad1; margin-top:15px; font-weight:650; font-size:13px }
+.pipeline span { padding:7px 12px; background:white; border-radius:20px }
+.agent-work { display:grid; grid-template-columns:1.1fr 1fr; gap:18px; align-items:start }
+.content .agent-line { background:white; padding:20px; margin:0 0 14px; border:1px solid var(--border); border-radius:16px; line-height:1.7 }
+.agent-line strong { display:block; width:100%; font-size:17px }
+.agent-line details { width:100% }
+.simulation-controls:has(.scenario-choice) { grid-template-columns:1fr auto }
+.scenario-choice { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; grid-column:1/-1 }
+.scenario-choice button { display:grid; gap:5px; text-align:left; padding:20px; border:1px solid var(--border); background:white; border-radius:12px }
+.scenario-choice button[aria-pressed=true] { background:#f0f3ff; border-color:var(--primary); color:var(--primary); box-shadow:inset 0 0 0 1px var(--primary) }
+.scenario-choice span { color:var(--muted); font-size:13px }
+.advanced { align-self:center }
+.advanced label { margin:10px 0 }
+.map-options { padding:0 0 10px; font-size:13px }
+.map-options a { margin-left:auto }
+.map-options button[aria-pressed=true] { background:var(--navy); color:white }
+.ward { padding:18px }
+.ward .board-heading { margin-bottom:8px }
+.ward .board-heading button { background:#eff2fb; font-size:12px }
+.map-key { font-size:12px; font-weight:650; color:#08796e; gap:16px; margin:12px 0 }
+.map-key span:nth-child(2) { color:#a45e00 }
+.map-key span:last-child,.warning-text { color:#a03c30 }
+.floor { position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:0; background-color:#e9eef9; background-image:radial-gradient(#bbc8e9 1px,transparent 1px); background-size:10px 10px; border-radius:14px }
+.floor .room { padding:12px 2px 0; margin:6px; display:flex; flex-direction:column; align-items:center; gap:3px; height:119px; background:#fff; border:1px solid #d5dff4; box-shadow:0 3px 0 #cdd8f2; border-radius:12px; font-size:14px; line-height:1.3 }
+.room svg { width:32px; height:32px; padding:5px; background:#eaf0ff; border-radius:9px; fill:none; stroke:#4153ce; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+.room span { font-size:12px; color:#485e7b }
+.room:nth-child(3n+2) svg { background:#d9f7f1; stroke:#007c70 }
+.room:nth-child(3n) svg { background:#f2ebff; stroke:#754bc7 }
+.room[aria-pressed=true],.floor .room:hover { border-color:#3e56d5; box-shadow:inset 0 0 0 1px #3e56d5 }
+.floor .room.hot { background:#fff2eb; border-color:#d45636; color:#a23622 }
+.room.hot strong::before { content:"◆ "; font-size:10px }
+.person { width:10px; height:9px; background:#059687; border-radius:5px 5px 2px 2px; position:absolute; pointer-events:none; transform:translate(-50%,-50%); z-index:1 }
+.person::before { content:""; background:inherit; width:7px; height:7px; border-radius:50%; position:absolute; left:1.5px; top:-8px }
+.person.waits { background:#dd880b }
+@media(prefers-reduced-motion:no-preference) {
+  .floor:not(.still) .person { transition:left 1.1s ease-in-out,top 1.1s ease-in-out,background .4s }
+  .floor:not(.still) .hot svg { animation:beacon 2.5s infinite }
+}
+@keyframes beacon { 50% {box-shadow:0 0 0 5px #ed997133} }
+.inspect { border-top:1px solid var(--border); padding-top:14px; font-size:13px }
+.inspect p { margin:6px 0 }
+.patient-pill { margin:4px 5px 0 0; background:#f0f3ff; color:#3544a6 }
+.measure-bars div { display:flex; align-items:center; gap:6px; font-size:11px; margin-block:5px; color:#48597b }
+.measure-bars i { height:7px; background:#899cbd; border-radius:5px }
+.measure-bars div+div i { background:var(--primary) }
+.wait-chart>div { display:flex; align-items:flex-end; justify-content:space-evenly; gap:12px }
+.wait-chart>div>div { flex:1; display:grid; text-align:center; gap:5px; font-size:13px }
+.wait-chart i { background:linear-gradient(#7184ee,#4557cc); border-radius:6px 6px 0 0 }
+.resources-page .chip-row { padding:10px 0; border-bottom:1px solid var(--border) }
+.resources-page .chip { padding:8px 11px; border-radius:8px }
+@media(max-width:960px){
+ .app .local-nav .tab { padding:8px; flex-direction:row }
+ .app .user>span { display:none }
+}
+@media(max-width:620px){
+ .watch {display:none}
+ .app .topbar .brand {font-size:14px}
+ .app .user {gap:5px}
+ .app .tab {font-size:11px}
+ .app .topbar {padding-inline:2%}
+ .app .user button {padding:6px;font-size:11px}
+ .simulation-controls:has(.scenario-choice),.scenario-choice {grid-template-columns:1fr}
+ .scenario-choice button {display:flex;justify-content:space-between;padding:12px}
+ .ward {padding:10px}
+ .floor .room {margin:3px;height:122px;font-size:11px}
+ .room span {font-size:10px}
+ .room svg {width:26px;height:26px}
+ .person {scale:.7}
+ .map-options a {margin-left:0}
+ .map-key {gap:6px;font-size:11px}
+ .app .content {width:95%}
+ .local-nav {gap:3px}
+}
+.trend svg { width:100%; height:115px; display:block; cursor:crosshair }
+.cost-line { width:100%; color:var(--muted); font-size:13px }
+.content .journey-filters { grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)) }
+@media(max-width:760px) { .app .local-nav .tab {white-space:normal} }
+.decision-detail { margin:6px 0; color:var(--muted); font-size:12px }
+.analyzing { color:var(--primary) }
+@media(prefers-reduced-motion:no-preference) {
+  .analyzing { animation:analysis-pulse 1.6s infinite }
+  @keyframes analysis-pulse { 50% {opacity:.55} }
+}
+@media(max-width:440px){
+ .app .site-head .tabs .tab {font-size:10px;white-space:normal}
+ .app .site-head .tabs {gap:1px}
+ .app .topbar .brand {font-size:13px;gap:4px}
+ .app .user {margin-left:auto}
+ .app .topbar .user button {font-size:10px;padding:5px 4px}
+}
