@@ -39,18 +39,19 @@ export default function StaffView({ token, currentEmail, onUnauthorized }:
     if (password) update(account, { password }, `Password changed for ${account.email}.`)
   }
 
+  const [query,setQuery]=useState('')
   return (
     <>
       {message && <p className={message.kind === 'ok' ? 'notice' : 'error'} role="status">{message.text}</p>}
-      <CreateStaffForm token={token} onCreated={(a) => { setMessage({ kind: 'ok', text: `Created ${a.email}.` }); load() }} onError={handle} />
+      <details className="card"><summary>Create an account</summary><CreateStaffForm token={token} onCreated={(a) => { setMessage({ kind: 'ok', text: `Created ${a.email}.` }); load() }} onError={handle} /></details>
       <section className="card">
-        <h2>Staff accounts</h2>
+        <h2>Staff accounts</h2><input type="search" aria-label="Search accounts" placeholder="Search name or email" value={query} onChange={e=>setQuery(e.target.value)}/>
         <table className="table">
           <thead>
             <tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th /></tr>
           </thead>
           <tbody>
-            {accounts.map((a) => {
+            {accounts.filter(a=>(a.displayName+' '+a.email).toLowerCase().includes(query.toLowerCase())).map((a) => {
               const self = a.email === currentEmail
               return (
                 <tr key={a.id} className={a.active ? '' : 'row-muted'}>
