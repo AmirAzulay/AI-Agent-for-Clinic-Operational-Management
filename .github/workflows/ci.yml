@@ -25,6 +25,19 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Prepare Maven wrapper
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          for delay in 5 15; do
+            if ./mvnw --version; then
+              exit 0
+            fi
+            echo "::warning::Maven setup failed. Retrying in ${delay}s."
+            sleep "$delay"
+          done
+          ./mvnw --version
+
       - name: Build and test
         run: ./mvnw -B --no-transfer-progress verify
 
