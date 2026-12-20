@@ -1,10 +1,13 @@
+import { Impact } from './Impact'
+import { HospitalMap, WaitChart, QueueTrend, recordQueues } from './Experience'
+import { DayClock, Icon } from './Design'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from './api'
 import { Stat as StatCard } from './common'
 import {
-  edApi, minutes, policyLabel, RUN_A_ABOUT, RUN_A_NAME, RUN_A_POLICY, RUN_B_ABOUT, RUN_B_NAME, RUN_B_POLICY, runName, stat, TRAFFIC_WORD,
+  edApi, minutes, policyLabel, RUN_A_NAME, RUN_A_POLICY, RUN_B_NAME, RUN_B_POLICY, runName, stat, TRAFFIC_WORD,
   type ComparisonReport, type EdEvent, type EdStatus, type Flow, type Journey,
-  type AgentStatus, type RuleProposal, type RulesView, type ComparisonScenario, type Policy, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
+  type AgentStatus, type ComparisonScenario, type Policy, type Finding, type ListedComparison, type RunPair, type PairAction, type PairMeasure, type PatientTotals, type RunSummaryView, type MetricsView, type PatientRow, type RunSummary, type StoredComparison,
 } from './edApi'
 
 /** Conclusions the agent wrote about one run or comparison (via its write_ed_finding tool). */
@@ -28,16 +31,15 @@ function Findings({ token, runId, comparisonId, guard }: { token: string; runId?
   )
 }
 
-export type EdSection = 'flow' | 'ai' | 'oncall' | 'journey' | 'summary' | 'compare'
+export type EdSection = 'resources' | 'flow' | 'ai' | 'oncall' | 'journey' | 'summary' | 'compare'
 
 const REFRESH_MS = 2000
 
 export const SECTION_LABEL: Record<EdSection, string> = {
-  flow: 'Live flow', ai: 'AI engine', oncall: 'On call', journey: 'Patient journey', summary: 'Run summary',
+  resources:'Staff & rooms', flow: 'Hospital flow', ai: 'AI agent', oncall: 'On call', journey: 'Patient journey', summary: 'Run summary',
   compare: 'Policy comparison',
 }
 
-export const ED_SECTIONS: EdSection[] = ['flow', 'ai', 'oncall', 'journey', 'summary', 'compare']
 
 /** Polls the ED run status every couple of seconds; the page title and every ED view read it. */
 /**
@@ -77,7 +79,7 @@ export function ReconnectBanner() {
 
 /** The page title: which day is playing or finished, its clock and run numbers, plus the synthetic-data note. */
 export function EdTitle({ status }: { status: EdStatus | null }) {
-  const state = !status?.runId ? 'No day yet' : status.running ? 'Playing'
+  const state = !status ? 'Connecting…' : !status.runId ? 'No active run' : status.running ? 'Running'
     : status.status === 'COMPLETED' ? 'Day finished' : status.status === 'INTERRUPTED' ? 'Day interrupted' : 'Day stopped'
   const traffic = status?.traffic == null ? null : TRAFFIC_WORD[String(status.traffic)] ?? `${status.traffic}× traffic`
   const meta = status?.runId ? [
@@ -91,13 +93,13 @@ export function EdTitle({ status }: { status: EdStatus | null }) {
   return (
     <div className="page-title" aria-label="ED run">
       <div className="title-row">
-        <h1>
+        <div className="run-state">
           <span className={`dot ${status?.running ? 'dot-live' : ''}`} aria-hidden />
-          {state}{status?.now && status.runId ? <span className="title-clock">{status.now.clock}</span> : null}
-        </h1>
+          {state}{status?.now && status.runId ? <DayClock clock={status.now.clock} running={status.running}/> : null}
+        </div>
         <div className="title-meta muted small">
           {meta && <span>{meta}</span>}
-          <span className="synthetic-tag" title={notice}>Simulated data, not clinical advice</span>
+          <span className="synthetic-tag" title={notice}>Synthetic data</span>
         </div>
       </div>
       {status?.status === 'INTERRUPTED' && !status.running && (
@@ -120,6 +122,7 @@ export default function EdView({ token, isManager, section, status, reloadStatus
 }) {
   const [error, setError] = useState<string | null>(null)
 
+
   const guard = useCallback(async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
     try {
       setError(null)
@@ -141,19 +144,14 @@ export default function EdView({ token, isManager, section, status, reloadStatus
       {error && <p className="error">{error}</p>}
       {section === 'flow' && <FlowView token={token} isManager={isManager} status={status} guard={guard}
                                          reload={reloadStatus} onPatient={openJourney} />}
-      {section === 'ai' && (
-        <div className="columns agent-roles">
-          <RulesPanel token={token} isManager={isManager} guard={guard} />
-          {status?.runId && status.mirrorRunId
-            ? <AgentDay token={token} status={status} running={!!status.running} isManager={isManager} guard={guard} onPatient={openJourney} />
-            : <section className="card agent-day" aria-label="AI advisor"><h2>AI advisor</h2>
-                <p className="muted">Start a day: during it the advisor watches the {RUN_B_NAME} and writes suggestions here. It never acts.</p></section>}
-        </div>
-      )}
-      {section === 'ai' && (status?.runId
-        ? <FlowPanel key={`ai-${status.mirrorRunId ?? status.runId}`} token={token} runId={status.mirrorRunId ?? status.runId} side="B" view="ai"
-                     isManager={isManager} running={!!status.running} status={status} guard={guard} reload={reloadStatus} onPatient={openJourney} />
-        : <p className="muted center">Start a day to see what the AI engine does.</p>)}
+      {section === 'resources' && (status?.runId ?
+        <FlowPanel key={status.mirrorRunId ?? status.runId} token={token} runId={status.mirrorRunId ?? status.runId} side={status.mirrorRunId?'B':null} view="resources"
+          isManager={isManager} running={status.running} status={status} guard={guard} reload={reloadStatus} onPatient={openJourney}/>
+        : <p className="card">Staff shifts and room availability appear during a simulation. <a href="#ed">Open simulation →</a></p>)}
+      {section === 'ai' && <>
+        <Impact status={status} token={token}/>
+        {status?.running && <AgentPanel token={token} isManager={isManager} guard={guard}/>}
+      </>}
       {section === 'oncall' && (status?.mirrorRunId || status?.runId
         ? <EscalationPanel token={token} runId={status.mirrorRunId ?? status.runId!} running={!!status.running} status={status} wide />
         : <p className="muted center">Start a day to see on-call alerts.</p>)}
@@ -181,6 +179,10 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
 }) {
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
+  const [snapshot,setSnapshot]=useState(false)
+  const review=location.hash==='#ed-results'
+  const fresh=location.hash==='#ed-new'
+  const investigate=location.hash==='#ed-decisions'
   const [show, setShow] = useState<'A' | 'B' | 'BOTH'>('B')
   const runId = status?.runId ?? null
   const mirrorId = status?.mirrorRunId ?? null
@@ -199,28 +201,45 @@ function FlowView({ token, isManager, status, guard, reload, onPatient }: {
                onPatient={onPatient} />
   )
 
-  return (
-    <>
-      {isManager && <StartPanel token={token} status={status} busy={busy} act={act} />}
-      {runId == null ? <p className="muted center">Start an ED run to see the flow.</p>
-        : mirrorId == null ? panel(runId, null) : (
-          <>
-            <ImprovementBar token={token} a={runId} b={mirrorId} running={!!status?.running} guard={guard} onPatient={onPatient} />
-            <nav className="subtabs run-switch" aria-label="Which run to show">
-              {([['A', RUN_A_NAME], ['B', RUN_B_NAME], ['BOTH', 'Both side by side']] as const).map(([k, label]) => (
-                <button key={k} className={show === k ? 'subtab active' : 'subtab'} onClick={() => setShow(k)}>{label}</button>
-              ))}
-            </nav>
-            {show === 'BOTH' ? (
-              <div className="mirror-grid">
-                {panel(runId, 'A', true)}
-                {panel(mirrorId, 'B', true)}
-              </div>
-            ) : show === 'A' ? panel(runId, 'A') : panel(mirrorId, 'B')}
-          </>
-        )}
-    </>
-  )
+  const setup=!status?.running && (!runId || fresh)
+  const results=!!runId && !setup && review
+  const stage=setup?0:results?3:investigate?2:1
+  const move=(next:number)=>{ location.hash=['ed-new','ed','ed-decisions','ed-results'][next] }
+  if(!status)return <div className="card shimmer">Loading the day…</div>
+  if(status.running&&fresh)return <p className="card">A day is already running. <a href="#ed">Resume live simulation →</a></p>
+  if(!runId&&(review||investigate))return <p className="card">There is no day to review yet. <a href="#ed-new">Choose a day →</a></p>
+  return <>
+    <ol className="steps">{['Choose a day','Watch flow','Decisions','Results'].map((label,i)=>
+      <li key={label} aria-current={i===stage?'step':undefined}><b>{i+1}</b>{i===stage || (!runId&&i>0) || (status.running&&i===0)?label:<button className="step-link" onClick={()=>move(i)}>{label}</button>}</li>)}</ol>
+    {setup ? isManager ? <>
+      <StartPanel token={token} status={status} busy={busy} act={action=>act(async()=>{
+        const value=await action()
+        if(value && typeof value==='object' && 'runId' in value){move(1)}
+        return value
+      })}/>
+      {runId && <button onClick={()=>move(3)}>Return to last results</button>}
+    </> : <p className="card">Waiting for a manager to start the day. This page updates automatically.</p>
+    : results ? <>
+      <div className="next-step"><div><h2>{status.running?'Results so far':status.status==='COMPLETED'?'Day complete':'Day stopped'}</h2>
+        <span>{status.running?'The simulation is still running.':'Review the outcomes before trying another scenario.'}</span></div>
+        {status.running?<button onClick={()=>move(1)}>Back to live flow</button>:isManager && <button onClick={()=>move(0)}>Run another day</button>}</div>
+      {mirrorId?<Impact status={status} token={token} compact/>:<a href="#ed-summary">Review this run →</a>}
+      <details className="card" onToggle={e=>setSnapshot(e.currentTarget.open)}><summary>Inspect the department snapshot</summary>{snapshot && runId && panel(mirrorId??runId,mirrorId?'B':null)}</details>
+    </> : investigate ? <>
+      <div className="next-step"><button onClick={()=>move(1)}>← Hospital map</button><button className="primary" onClick={()=>move(3)}>Compare results →</button></div>
+      {mirrorId?<LiveDecisions token={token} runId={mirrorId} status={status} running={status.running} onPatient={onPatient}/>:<p>Only a standard run is available.</p>}
+    </> : runId && <>
+      <div className="next-step"><div><h2>{status.running?'Where are patients waiting?':'Final hospital snapshot'}</h2><span>Choose a room to see who is there.</span></div>
+        <button className="primary" onClick={()=>move(2)}>See decisions →</button></div>
+      {isManager && status.running && <StartPanel token={token} status={status} busy={busy} act={act}/>}
+      {mirrorId && <nav className="subtabs run-switch" aria-label="Which run to show">
+        {([['A','Standard'],['B','Automatic queues'],['BOTH','Side by side']] as const).map(([k,label])=>
+          <button key={k} aria-pressed={show===k} className={show===k?'subtab active':'subtab'} onClick={()=>setShow(k)}>{label}</button>)}
+      </nav>}
+      {!mirrorId?panel(runId,null):show==='BOTH'?<div className="mirror-grid">{panel(runId,'A',true)}{panel(mirrorId,'B',true)}</div>:show==='A'?panel(runId,'A'):panel(mirrorId,'B')}
+      <button className="primary" onClick={()=>move(3)}>{status.running?'Compare results so far':'Review results'} →</button>
+    </>}
+  </>
 }
 
 /** Plain-words verdict of a mirrored day so far, then four numbers; the rest behind "More numbers". */
@@ -268,6 +287,7 @@ function ImprovementTile({ label, m }: { label: string; m: PairMeasure }) {
   return (
     <div className="improvement-item">
       <div className="muted small">{label}</div>
+      <div className="measure-bars">{[m.a,m.b].map((v,i)=><div key={i}>{i?'B':'A'}<i style={{width:90*(v??0)/Math.max(m.a??0,m.b??0,1)+'%'}}/></div>)}</div>
       <div className="tile-values">{fmt(m.a, m.unit)} → <strong>{fmt(m.b, m.unit)}</strong></div>
       <div className={cls}>{m.difference ? signed(m.difference, m.unit) : ''} {word}</div>
     </div>
@@ -291,7 +311,7 @@ function verdict(items: [string, PairMeasure | undefined][]) {
   return lead + [good.join(', '), bad.join(', ')].filter(Boolean).join(', but ') + '.'
 }
 
-/** The AI assistant on the improved run: one line; cost and caps behind "details". */
+/** Paid requests require explicit manager confirmation. */
 function AgentPanel({ token, isManager, guard }: { token: string; isManager: boolean; guard: Guard }) {
   const [agent, setAgent] = useState<AgentStatus | null>(null)
   const [busy, setBusy] = useState(false)
@@ -303,313 +323,26 @@ function AgentPanel({ token, isManager, guard }: { token: string; isManager: boo
   }, [load])
   if (!agent) return null
   async function turn(on: boolean) {
-    if (on && !window.confirm(`Turn on the AI agent (${agent!.model}) for this day?\n\n` + (agent!.mode === 'ACTOR'
-      ? 'It plays its own copy of the day (same patients) and acts on it. '
-      : 'It advises: it watches the AI-improved day and writes suggestions, and never acts. ') + `It calls an AI model API (Claude or Gemini), which COSTS MONEY on the server's API key. It wakes when a queue forms, a patient waits long `
-      + `for a doctor, or every hour, at most ${agent!.maxWakes} times, and stops at $${agent!.runCapUsd.toFixed(2)} for this day and `
-      + `$${agent!.dayCapUsd.toFixed(2)} a calendar day.`)) return
+    if (on && !window.confirm([
+      agent!.mode==='ACTOR'?'Let AI make decisions on a copy of this clinic day?':'Enable AI suggestions for this day? Suggestions do not change patient flow.',
+      'This uses the clinic’s paid API. Spending limits are $'+agent!.runCapUsd.toFixed(2)+' per simulation and $'+agent!.dayCapUsd.toFixed(2)+' per calendar day.'
+    ].join('\n\n'))) return
     setBusy(true)
     const r = await guard(() => edApi.setAgent(token, on, on))
     if (r) setAgent(r)
     setBusy(false)
   }
-  return (
-    <div className={`agent-line ${agent.on ? 'agent-on' : ''}`} aria-label="AI assistant">
-      <strong>AI agent ({agent.model}):</strong>{' '}
-      {agent.on ? <>on{agent.thinking ? ', thinking…' : ''} · woke {agent.wakes} of {agent.maxWakes} · spent ${agent.costUsd.toFixed(3)}</>
-        : agent.available ? 'off' : 'off (not enabled on this server)'}
-      {isManager && agent.available && (agent.on
-        ? <button disabled={busy} onClick={() => turn(false)}>Turn off</button>
-        : <button className="primary" disabled={busy} onClick={() => turn(true)}>Turn on (costs money)…</button>)}
-      <details className="more inline-details">
-        <summary>details</summary>
-        <p className="muted small">Model {agent.model}. Spent this day ${agent.costUsd.toFixed(4)} of ${agent.runCapUsd.toFixed(2)},
-          today ${agent.costTodayUsd.toFixed(4)} of ${agent.dayCapUsd.toFixed(2)}, woke {agent.wakes} of {agent.maxWakes} times.
-          {!agent.available && <> {agent.unavailableReason}</>}</p>
-      </details>
-    </div>
-  )
+  return <div className="agent-control">
+    <span>{!agent.available?'AI is unavailable on this server.':agent.mode!=='ACTOR'?'The AI can suggest changes here, but it cannot act on them.':agent.on?agent.thinking?'Checking patient queues…':'AI agent is on.':isManager?'Enable the agent to test its decisions on a copy of this day.':'A manager can enable the agent for this day.'}</span>
+    {isManager && (agent.on || agent.available) &&
+      <button className="primary" disabled={busy||!agent.runGoing} onClick={()=>turn(!agent.on)}>{agent.on?'Turn off AI':agent.mode==='ACTOR'?'Enable AI · paid':'Enable suggestions · paid'}</button>}
+  </div>
 }
 
 const AGENT_EVENT_TYPES = ['AGENT_WAKE', 'ACTION_EXECUTED', 'ACTION_REJECTED', 'SUGGESTION', 'FOCUS_ENDED']
-const AGENT_EVENT_LABEL: Record<string, string> = {
-  AGENT_WAKE: 'Woke up', ACTION_EXECUTED: 'Did', ACTION_REJECTED: 'Refused by the server', SUGGESTION: 'Suggested', FOCUS_ENDED: 'Ended',
-}
-
-/** "Woke (3 waiting for Discharge): Kept N-3 on discharges · 1 tool call · $0.0021" → its parts. */
 function wakeParts(detail: string) {
   const m = /^Woke \((.*?)\): (.*) · (\d+) tool calls? · \$([\d.]+)$/.exec(detail)
   return m ? { why: m[1], said: m[2], calls: Number(m[3]), cost: m[4] } : null
-}
-
-/**
- * The AI agent: its own day, the same patients and rules as the AI-improved day plus the agent,
- * the difference it made so far, and every wake and action with its reason.
- */
-function AgentDay({ token, status, running, isManager, guard, onPatient }: {
-  token: string; status: EdStatus; running: boolean; isManager: boolean; guard: Guard
-  onPatient: (runId: number, patientId: string) => void
-}) {
-  const [b, setB] = useState<MetricsView | null>(null)
-  const [c, setC] = useState<MetricsView | null>(null)
-  const [events, setEvents] = useState<EdEvent[]>([])
-  const [all, setAll] = useState(false)
-  const agentRun = status.agentRunId
-  // The advisor writes on the AI-improved day itself; an acting agent (ED_AGENT_MODE=ACTOR) on its own copy of it.
-  const eventRun = agentRun ?? status.mirrorRunId
-  const load = useCallback(() => {
-    if (!eventRun) return
-    if (agentRun && status.mirrorRunId) {
-      guard(() => edApi.metrics(token, status.mirrorRunId!)).then((m) => m && setB(m))
-      guard(() => edApi.metrics(token, agentRun)).then((m) => m && setC(m))
-    }
-    guard(() => edApi.events(token, eventRun, AGENT_EVENT_TYPES, 500)).then((e) => e && setEvents(e.filter((x) => x.actor === 'AGENT')))
-  }, [guard, token, agentRun, eventRun, status.mirrorRunId])
-  useEffect(() => {
-    load()
-    if (!running) return
-    const timer = setInterval(load, REFRESH_MS)
-    return () => clearInterval(timer)
-  }, [load, running])
-
-  const rows: { label: string; b: number | null; c: number | null; lowerIsBetter: boolean; unit: string }[] = b && c ? [
-    { label: 'Walked out', b: b.all.counts.walkedOut, c: c.all.counts.walkedOut, lowerIsBetter: true, unit: '' },
-    { label: 'Completed', b: b.all.counts.completed, c: c.all.counts.completed, lowerIsBetter: false, unit: '' },
-    { label: 'Still in the ED', b: b.all.counts.inProgress, c: c.all.counts.inProgress, lowerIsBetter: true, unit: '' },
-    { label: 'Wait to see a doctor (median)', b: b.all.arrivalToFirstClinician.median, c: c.all.arrivalToFirstClinician.median, lowerIsBetter: true, unit: 'min' },
-    { label: 'Time in the ED (median)', b: b.all.lengthOfStay.median, c: c.all.lengthOfStay.median, lowerIsBetter: true, unit: 'min' },
-  ] : []
-  const newest = [...events].reverse()
-  const shown = all ? newest : newest.slice(0, 8)
-  const acted = events.filter((e) => e.type === 'ACTION_EXECUTED').length
-  const refused = events.filter((e) => e.type === 'ACTION_REJECTED').length
-  const wakes = events.filter((e) => e.type === 'AGENT_WAKE').length
-  const suggestions = events.filter((e) => e.type === 'SUGGESTION')
-
-  if (!agentRun) {
-    const newestTips = [...suggestions].reverse()
-    // A wake whose model call failed (rate limit, used-up daily quota) is shown, never counted as "looked".
-    const wakeEvents = events.filter((e) => e.type === 'AGENT_WAKE')
-    const failed = wakeEvents.filter((e) => (e.detail ?? '').includes('The agent call failed'))
-    const lastFailed = failed.length ? wakeParts(failed[failed.length - 1].detail ?? '')?.said ?? failed[failed.length - 1].detail : null
-    const looked = wakes - failed.length
-    const tips = all ? newestTips : newestTips.slice(0, 8)
-    return (
-      <section className="card agent-day" aria-label="AI advisor">
-        <h2>AI advisor <span className="muted small">watches the {RUN_B_NAME} and suggests. It never acts, so it cannot make the day worse</span></h2>
-        {running && <AgentPanel token={token} isManager={isManager} guard={guard} />}
-        {wakes === 0 ? (
-          <p className="muted small">It has not run on this day. It wakes when a queue forms, a patient waits long for a doctor, or every hour.
-            To have it run on every new day, set ED_AGENT_LLM_ENABLED=true and the model's key (GEMINI_API_KEY with
-            ED_AGENT_MODEL=gemini-3.1-flash-lite, or ANTHROPIC_API_KEY) in .env and restart the app. Its cost is capped per day.</p>
-        ) : (
-          <>
-            <h3 className="spaced">Suggestions for the manager <span className="muted small">looked {looked} time{looked === 1 ? '' : 's'}
-              {failed.length > 0 && <> · {failed.length} failed</>} · {suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'} · newest first</span></h3>
-            {lastFailed && <p className="error small">{failed.length === wakes ? 'Every call to the model failed' : 'The latest failed call'}: {lastFailed}</p>}
-            {tips.length === 0 ? <p className="muted">{looked > 0 ? 'Nothing stood out yet.' : 'No suggestions: the model could not be reached.'}</p> : (
-              <ol className="decisions agent-log">
-                {tips.map((e, i) => (
-                  <li key={`${e.minute}-${i}`} className="decision type-suggestion">
-                    <span className="feed-time">{clockOf(status, e.minute)}</span>
-                    <span className="badge">Suggests</span>
-                    <span>{(e.detail ?? '').replace(/^AI agent[^:]*:\s*/, '')}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {newestTips.length > 8 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show only the latest' : `Show all ${newestTips.length}`}</button>}
-          </>
-        )}
-      </section>
-    )
-  }
-
-  return (
-    <section className="card agent-day" aria-label="AI agent">
-      <h2>AI agent (acting) <span className="muted small">its own copy of the day, the same patients and rules plus the agent</span></h2>
-      {running && <AgentPanel token={token} isManager={isManager} guard={guard} />}
-      {(
-        <>
-          <h3 className="spaced">What it changed so far <span className="muted small">{RUN_B_NAME} vs the same day with the agent</span></h3>
-          {rows.length === 0 ? <p className="muted">Loading…</p> : (
-            <table className="table agent-effect">
-              <thead><tr><th></th><th className="num">{RUN_B_NAME}</th><th className="num">+ AI agent</th><th className="num">Difference</th></tr></thead>
-              <tbody>
-                {rows.map((r) => {
-                  const d = r.b == null || r.c == null ? null : r.c - r.b
-                  const good = d == null || d === 0 ? '' : (d < 0) === r.lowerIsBetter ? 'better' : 'worse'
-                  return (
-                    <tr key={r.label}>
-                      <td>{r.label}</td><td className="num">{fmt(r.b, r.unit)}</td><td className="num">{fmt(r.c, r.unit)}</td>
-                      <td className={`num delta-${good}`}>{d == null ? '—' : d === 0 ? 'same' : `${d > 0 ? '+' : ''}${d}${r.unit ? ' ' + r.unit : ''}`}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          )}
-          <h3 className="spaced">What it did <span className="muted small">woke {wakes} times · {acted} action{acted === 1 ? '' : 's'} done
-            · {refused} refused by the server · newest first</span></h3>
-          {shown.length === 0 ? <p className="muted">Nothing yet. It wakes when a queue forms, a patient waits long for a doctor, or every hour.</p> : (
-            <ol className="decisions agent-log">
-              {shown.map((e, i) => {
-                const w = e.type === 'AGENT_WAKE' ? wakeParts(e.detail ?? '') : null
-                return (
-                  <li key={`${e.minute}-${i}`} className={`decision type-${e.type.toLowerCase()}`}>
-                    <span className="feed-time">{clockOf(status, e.minute)}</span>
-                    <span className="badge">{AGENT_EVENT_LABEL[e.type] ?? e.type}</span>
-                    {w ? <span>Because {w.why}. <strong>{w.said}</strong> <span className="muted small">{w.calls} tool
-                      call{w.calls === 1 ? '' : 's'} · ${w.cost}</span></span> : <span>{e.detail}</span>}
-                    {e.patientId && agentRun && <button className="link" onClick={() => onPatient(agentRun, e.patientId!)}>journey</button>}
-                  </li>
-                )
-              })}
-            </ol>
-          )}
-          {newest.length > 8 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show only the latest' : `Show all ${newest.length}`}</button>}
-        </>
-      )}
-    </section>
-  )
-}
-
-const VERDICT: Record<RuleProposal['verdict'], string> = {
-  BETTER: 'better: fewer walk-outs or more completed, nothing worse', WORSE: 'worse', MIXED: 'mixed: one measure better, one worse',
-  SAME: 'no difference',
-}
-
-function ruleValue(v: number, key: string) {
-  return key === 'dischargeFirst' ? (v >= 1 ? 'on' : 'off') : key === 'nearWalkoutShare' ? `${Math.round(v * 100)}%` : String(v)
-}
-
-/**
- * The AI engine's rules now, and the AI agent as rule designer: after a day it proposes one change, the app tests it
- * on many days with the same patients (no model calls), and a manager approves or rejects it.
- */
-function RulesPanel({ token, isManager, guard }: { token: string; isManager: boolean; guard: Guard }) {
-  const [view, setView] = useState<RulesView | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [note, setNote] = useState<string | null>(null)
-  const [setting, setSetting] = useState('')
-  const [value, setValue] = useState('')
-  const [why, setWhy] = useState('')
-  const [allProposals, setAllProposals] = useState(false)
-  const load = useCallback(() => { guard(() => edApi.rules(token)).then((v) => v && setView(v)) }, [guard, token])
-  useEffect(() => { load() }, [load])
-  if (!view) return <section className="card rules-card"><h2>AI engine rules</h2><p className="muted">Loading…</p></section>
-
-  async function run<T>(label: string, action: () => Promise<T>, done: (r: T) => void) {
-    setBusy(label)
-    setNote(null)
-    const r = await guard(action)
-    if (r !== undefined) done(r)
-    setBusy(null)
-    load()
-  }
-  const chosen = view.rules.find((r) => r.key === setting)
-  const shown = allProposals ? view.proposals : view.proposals.slice(0, 5)
-  const pending = view.proposals.filter((p) => p.status === 'TESTED').length
-
-  return (
-    <section className="card rules-card" aria-label="AI engine rules">
-      <h2>AI engine rules <span className="muted small">what the {RUN_B_NAME} does by itself. {RUN_A_NAME} has none of them</span></h2>
-      <table className="table rules-table">
-        <thead><tr><th>Rule</th><th>Setting</th><th className="num">Now</th><th className="num">Default</th></tr></thead>
-        <tbody>
-          <tr><td>Smart test order</td><td className="small">The patient goes to the free test (lab or X-ray) that finishes soonest</td>
-            <td className="num">always</td><td className="num">—</td></tr>
-          <tr><td>Triage nurses kept free</td><td className="small">Routine nursing goes first to the nurse who cannot triage (RN-3)</td>
-            <td className="num">always</td><td className="num">—</td></tr>
-          {view.rules.map((r) => (
-            <tr key={r.key} className={r.value !== r.defaultValue ? 'rule-changed' : ''} title={r.description}>
-              <td>{r.rule}</td><td className="small">{r.label}</td>
-              <td className="num"><strong>{ruleValue(r.value, r.key)}</strong>{r.value !== r.defaultValue && <span className="badge">changed</span>}</td>
-              <td className="num">{ruleValue(r.defaultValue, r.key)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="muted small">The on-call doctor also needs an overflow room free and is released after 30 quiet minutes and at least 2 hours.
-        Hover a row for what it does.</p>
-
-      <h3 className="spaced">AI rule designer <span className="muted small">proposes one change from a finished day; the app tests it on
-        {' '}{view.testDays} days × {view.testTraffic.length} traffic levels with the same patients, no AI calls; you decide</span></h3>
-      {isManager && (
-        <div className="ed-run-buttons">
-          <button className="primary" disabled={!!busy || !view.designerAvailable || !view.lastAiDay}
-                  title={!view.designerAvailable ? view.designerUnavailableReason ?? '' : !view.lastAiDay ? 'Play a day to the end first' : ''}
-                  onClick={() => run('design', () => edApi.designRule(token), (r) => setNote(r.proposal
-                    ? `The AI agent proposed: ${r.proposal.rule}, ${ruleValue(r.proposal.oldValue, r.proposal.setting)} → `
-                      + `${ruleValue(r.proposal.newValue, r.proposal.setting)}. Tested: ${VERDICT[r.proposal.verdict]}. Cost $${r.costUsd.toFixed(4)}.`
-                    : `No proposal: ${r.note}`))}>
-            {busy === 'design' ? 'The AI agent is reading the day and testing…' : `Ask the AI agent for a rule change (${view.model ?? 'model'})`}
-          </button>
-          <span className="muted small">{!view.designerAvailable ? view.designerUnavailableReason
-            : view.lastAiDay ? `reads the last finished day (run ${view.lastAiDay}) · one or two AI calls, within the daily cap`
-            : 'play a day to the end first'}</span>
-        </div>
-      )}
-      {note && <p className="notice">{note}</p>}
-      {isManager && (
-        <details className="more">
-          <summary>Propose a change yourself</summary>
-          <div className="form-row rule-form">
-            <label>Setting
-              <select value={setting} onChange={(e) => { setSetting(e.target.value); setValue('') }}>
-                <option value="">choose…</option>
-                {view.rules.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-              </select>
-            </label>
-            <label>New value {chosen && <span className="muted small">({chosen.min}–{chosen.max})</span>}
-              <input type="number" value={value} min={chosen?.min} max={chosen?.max} step={chosen?.step} onChange={(e) => setValue(e.target.value)} />
-            </label>
-            <label>Why <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="what you saw on the day" /></label>
-            <button disabled={!!busy || !setting || value === '' || why.trim().length < 10}
-                    onClick={() => run('propose', () => edApi.proposeRule(token, setting, Number(value), why),
-                      (p) => { setNote(`Tested: ${p.result.summary}`); setWhy('') })}>
-              {busy === 'propose' ? 'Testing…' : 'Test it'}
-            </button>
-          </div>
-        </details>
-      )}
-      {view.proposals.length === 0 ? <p className="muted small">No proposals yet.</p> : (
-        <ol className="decisions proposals">
-          {shown.map((p) => (
-            <li key={p.id} className={`proposal status-${p.status.toLowerCase()}`}>
-              <div>
-                <span className={`badge verdict-${p.verdict.toLowerCase()}`}>{p.verdict.toLowerCase()}</span>{' '}
-                <strong>{p.rule}: {p.label.toLowerCase()} {ruleValue(p.oldValue, p.setting)} → {ruleValue(p.newValue, p.setting)}</strong>
-                <span className="muted small"> · {p.proposedBy.startsWith('AI agent') ? p.proposedBy : `by ${p.proposedBy}`}
-                  {p.basedOnRun ? ` from run ${p.basedOnRun}` : ''} · {p.status === 'TESTED' ? 'waiting for your decision' : p.status.toLowerCase()}
-                  {p.decidedBy ? ` by ${p.decidedBy}` : ''}</span>
-              </div>
-              <div className="small">Why: {p.why}</div>
-              <div className="small">Test, {p.result.days} days at each traffic level: walk-outs <strong>{p.result.now.walkedOut} → {p.result.changed.walkedOut}</strong>,
-                completed <strong>{p.result.now.completed} → {p.result.changed.completed}</strong>, still in the ED at midnight {p.result.now.stillInEd} → {p.result.changed.stillInEd}.
-                <span className="muted"> By traffic: {p.result.levels.map((l) => `${l.traffic}× ${l.now.walkedOut}→${l.changed.walkedOut} walk-outs`).join(', ')}</span>
-              </div>
-              {isManager && p.status === 'TESTED' && (
-                <div className="ed-run-buttons">
-                  <button className={p.verdict === 'BETTER' ? 'primary' : ''} disabled={!!busy}
-                          onClick={() => (p.verdict === 'BETTER' || window.confirm('This change did not test better. Approve it anyway?'))
-                            && run('decide', () => edApi.decideRule(token, p.id, 'approve'), () => setNote('Approved: new days use it.'))}>Approve</button>
-                  <button disabled={!!busy} onClick={() => run('decide', () => edApi.decideRule(token, p.id, 'reject'), () => setNote('Rejected.'))}>Reject</button>
-                </div>
-              )}
-              {isManager && p.status === 'APPROVED' && (
-                <button className="link" disabled={!!busy} onClick={() => run('decide', () => edApi.decideRule(token, p.id, 'undo'),
-                  () => setNote('Undone: the rule is back to what it was without this change.'))}>Undo</button>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-      {view.proposals.length > 5 && <button className="link" onClick={() => setAllProposals(!allProposals)}>
-        {allProposals ? 'Show only the latest' : `Show all ${view.proposals.length}`}</button>}
-      {pending > 0 && <p className="muted small">{pending} change{pending === 1 ? '' : 's'} waiting for a decision. Approved changes apply to days started after that.</p>}
-    </section>
-  )
 }
 
 function fmt(v: number | null, unit: string) {
@@ -617,22 +350,34 @@ function fmt(v: number | null, unit: string) {
 }
 
 function FlowPanel({ token, runId, side, compact = false, view = 'flow', isManager, running, status, guard, reload, onPatient }: {
-  token: string; runId: number; side: 'A' | 'B' | null; compact?: boolean; view?: 'flow' | 'ai'; isManager: boolean; running: boolean
+  token: string; runId: number; side: 'A' | 'B' | null; compact?: boolean; view?: 'flow' | 'ai' | 'resources'; isManager: boolean; running: boolean
   status: EdStatus | null; guard: Guard; reload: () => void; onPatient: (runId: number, patientId: string) => void
 }) {
   const [flow, setFlow] = useState<Flow | null>(null)
-  const [runStatus, setRunStatus] = useState<EdStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const resourceKind=location.hash==='#rooms'?'STATION':'STAFF'
+  const [search,setSearch]=useState('')
+  const [onlyFree,setOnlyFree]=useState(false)
+  const [mapMode,setMapMode]=useState(true)
+  const [patients,setPatients]=useState<PatientRow[]>([])
+  useEffect(()=>{
+    if(view!=='flow'||compact)return
+    let active=true
+    const load=()=>guard(()=>edApi.patients(token,runId)).then(rows=>{if(active && rows)setPatients(rows)})
+    load()
+    const timer=running?setInterval(load,REFRESH_MS):undefined
+    return ()=>{active=false; clearInterval(timer)}
+  },[view,compact,token,runId,running,guard])
   const [allStages, setAllStages] = useState(false)
+  const [stageFilter, setStageFilter] = useState(false)
   const [allEvents, setAllEvents] = useState(false)
   // On a mirrored day, today's process is never touched: actions go to the improved run.
   const canAct = isManager && running && side !== 'A'
 
   const load = useCallback(() => {
-    guard(() => edApi.flow(token, runId)).then((f) => f && setFlow(f))
-    if (side) guard(() => edApi.run(token, runId)).then((r) => r && setRunStatus(r))
-  }, [guard, token, runId, side])
+    guard(() => edApi.flow(token, runId)).then((f) => { if(f){recordQueues(runId,f);setFlow(f)} })
+  }, [guard, token, runId])
   useEffect(() => {
     load()
     if (!running) return
@@ -662,10 +407,47 @@ function FlowPanel({ token, runId, side, compact = false, view = 'flow', isManag
   const busyStages = flow ? flow.stages.filter((s) => s.kind !== 'DELAY' && (s.waiting > 0 || s.inProgress > 0))
     .sort((x, y) => (y.oldestWaitMinutes ?? -1) - (x.oldestWaitMinutes ?? -1)) : []
   const waitingForResults = flow ? flow.stages.filter((s) => s.kind === 'DELAY').reduce((n, s) => n + s.inProgress, 0) : 0
-  const shownStages = allStages ? (flow?.stages ?? []) : busyStages
+  const shownStages = stageFilter ? busyStages.filter(s => s.waiting > 0)
+    : (flow?.stages ?? []).filter(s => allStages || s.waiting > 0 || s.inProgress > 0)
+  const peak = Math.max(1, ...shownStages.map(s => s.waiting + s.inProgress))
   const worst = flow?.bottleneck ? flow.stages.find((s) => s.stage === flow.bottleneck!.stage) : undefined
   const events = flow ? flow.decisions.filter((e) => allEvents || (e.actor !== 'SCHEDULE' && e.actor !== 'SYSTEM')) : []
 
+  const resources=flow?.resources.filter(r=>r.kind===resourceKind && (!onlyFree||r.state==='FREE') && [r.name,r.role,r.id,r.type].join(' ').toLowerCase().includes(search.toLowerCase()))??[]
+  if (view === 'resources') return !flow ? <p>Loading resources…</p> : <div className="resources-page">
+          <div className="stats-row">{(['STAFF','STATION'] as const).map(kind=>{
+            const list=flow.resources.filter(r=>r.kind===kind)
+            return <StatCard key={kind} label={kind==='STAFF'?'Staff free now':'Rooms & stations free now'} value={list.filter(r=>r.state==='FREE').length+' / '+list.length}/>
+          })}</div>
+          {notice && <p role="status">{notice}</p>}
+          <section className="card" aria-label="Staff and rooms">
+              <div className="resource-tools">
+              <input type="search" aria-label="Search resources" placeholder="Search name, role or ID" value={search} onChange={e=>setSearch(e.target.value)}/>
+              <button aria-pressed={onlyFree} onClick={()=>setOnlyFree(!onlyFree)}>{onlyFree?'Show all':'Free only'}</button></div>
+              {!resources.length && <p className="muted">{flow.resources.length?"No matching resources. Try another filter.":"Availability is shown during a live day."}</p>}
+              {groupByRole(resources).map(([role, list]) => (
+                <div key={role} className="chip-row">
+                  <span className="chip-role">{plural(role, list.length)}</span>
+                  {list.map((r) => (
+                    <span key={r.id} className={`chip state-${r.state.toLowerCase()}`}
+                          title={`${r.name} (${r.id}) · ${RESOURCE_STATE[r.state]}${r.busyStageLabel ? ' · ' + r.busyStageLabel : ''} · busy ${r.utilisationPercent}% of the day so far`}>
+                      {shortName(r.name)} <span className="chip-state">{r.busyPatient ? `busy · ${r.busyPatient}`
+                        : r.standby && r.kind === 'STAFF' && r.state === 'OFF_SHIFT' ? 'on call' : RESOURCE_STATE[r.state].toLowerCase()}</span>
+                    </span>
+                  ))}
+                </div>
+              ))}
+              <p className="muted small">Hover a name for details.</p>
+              {canAct && (
+                <details className="more"><summary>Change who is available</summary>
+                  <AvailabilityControl flow={flow} busy={busy}
+                    onChange={(id, available, reason) => act(() => edApi.availability(token, id, available, reason),
+                      (r) => setNotice((r as { message: string }).message))} />
+                  {side === 'B' && <p className="muted small">This happens to the department, so it is applied to both days and the comparison stays fair.</p>}
+                </details>
+              )}
+            </section>
+        </div>
   if (view === 'ai') return (
     <div>
       <section className="card side-title side-title-b">
@@ -703,88 +485,57 @@ function FlowPanel({ token, runId, side, compact = false, view = 'flow', isManag
 
   return (
     <div className={side ? `mirror-side side-${side.toLowerCase()}` : undefined}>
-      {side && (
-        <section className={`card side-title side-title-${side.toLowerCase()}`}>
-          <h2>{side === 'A' ? RUN_A_NAME : RUN_B_NAME}{runStatus?.agentUsed ? ' + AI assistant' : ''}
-            {flow && <span className="muted small"> · {flow.now.clock}{flow.finished ? ' (day over)' : ''}</span>}</h2>
-          <p className="small muted">{side === 'A' ? RUN_A_ABOUT : RUN_B_ABOUT}</p>
-        </section>
-      )}
+      {side && compact && <h2 className="side-caption">{side} · {side === 'A' ? RUN_A_NAME : RUN_B_NAME}</h2>}
       {!flow ? <p className="muted center">Loading…</p> : (
         <>
-          <div className="stats-row">
+          <div className="stats-row live-counts">
+            <StatCard label="Arrived today" value={flow.counts.arrived} />
             <StatCard label="In the ED now" value={flow.counts.inProgress} color="yellow" />
             <StatCard label="Completed" value={flow.counts.completed} color="green"
                       hint={`${flow.counts.discharged} went home, ${flow.counts.admitted} admitted to a ward`} />
             <StatCard label="Walked out" value={flow.counts.walkedOut} color="red"
                       hint="Left before seeing a doctor" />
-            <StatCard label="Arrived today" value={flow.counts.arrived} />
           </div>
 
-          <section className={`card bottleneck ${flow.bottleneck ? 'has' : ''}`} aria-label="Main problem now">
-            <h2>Main problem now</h2>
-            {flow.bottleneck && worst
-              ? <p><strong>{worst.label}</strong>: {worst.waiting} waiting, longest {minutes(worst.oldestWaitMinutes)}.{' '}
-                  <span className="muted">{plainCause(flow, worst.stage)}</span>
-                  <details className="more inline-details"><summary>why</summary><p className="muted small">{flow.bottleneck.explanation}</p></details></p>
-              : <p className="muted">Nobody is waiting right now.</p>}
-            {flow.openExceptions.length > 0 && (
-              <p className="error">Stuck: {flow.openExceptions.join(', ')}. Nobody qualified is available, so the queue is kept.</p>
-            )}
-          </section>
-
-          <section className="card" aria-label="Where patients are">
-            <h2>{allStages ? 'All stages' : 'Where patients are'} <span className="muted small">{flow.now.clock}</span></h2>
-            {shownStages.length === 0 ? <p className="muted">Nobody is waiting or being seen.</p> : (
-              <table className="table">
-                <thead><tr><th>Stage</th><th className="num">Waiting</th><th className="num">Being seen</th>
-                  <th className="num">Longest wait</th></tr></thead>
-                <tbody>
-                  {shownStages.map((s) => (
-                    <tr key={s.stage} className={s.waiting > 0 && s.stage === flow.bottleneck?.stage ? 'row-warn' : ''}
-                        title={s.mainReason ?? undefined}>
-                      <td>{s.label}{s.kind === 'DELAY' && <span className="muted small"> · waiting for a result, no staff needed</span>}</td>
-                      <td className="num">{s.kind === 'DELAY' ? '—' : s.waiting}</td>
-                      <td className="num">{s.inProgress}</td>
-                      <td className="num">{minutes(s.oldestWaitMinutes)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {!allStages && waitingForResults > 0 && <p className="muted small">{waitingForResults} more waiting for lab or imaging results or a bed (no staff needed).</p>}
-            <button className="link" onClick={() => setAllStages(!allStages)}>{allStages ? 'Show only busy stages' : 'Show all stages'}</button>
-          </section>
-
-          {!compact && (
-            <section className="card" aria-label="Staff and rooms">
-              <h2>Staff and rooms</h2>
-              {flow.resources.length === 0 && <p className="muted">Shown while a run is going.</p>}
-              {groupByRole(flow.resources).map(([role, list]) => (
-                <div key={role} className="chip-row">
-                  <span className="chip-role">{plural(role, list.length)}</span>
-                  {list.map((r) => (
-                    <span key={r.id} className={`chip state-${r.state.toLowerCase()}`}
-                          title={`${r.name} (${r.id}) · ${RESOURCE_STATE[r.state]}${r.busyStageLabel ? ' · ' + r.busyStageLabel : ''} · busy ${r.utilisationPercent}% of the day so far`}>
-                      {shortName(r.name)} <span className="chip-state">{r.busyPatient ? `busy · ${r.busyPatient}`
-                        : r.standby && r.kind === 'STAFF' && r.state === 'OFF_SHIFT' ? 'on call' : RESOURCE_STATE[r.state].toLowerCase()}</span>
-                    </span>
-                  ))}
+          <div className="single-board">
+            <div className="map-column">
+            {!compact && <div className="map-options"><button aria-pressed={mapMode} onClick={()=>setMapMode(true)}>Hospital map</button><button aria-pressed={!mapMode} onClick={()=>setMapMode(false)}>Queue details</button><a href="#resources">Staff shifts ↗</a><a href="#rooms">Rooms ↗</a></div>}
+            {mapMode && !compact ? <HospitalMap flow={flow} patients={patients} open={id=>onPatient(runId,id)}/> : <section className="card patient-board">
+              <div className="board-heading">
+                <h2><Icon name="flow" />Patient flow</h2>
+                <span>{flow.now.clock} · {flow.finished ? 'Final snapshot' : running ? 'Simulation time' : 'Stopped'}</span>
+              </div>
+              {worst && flow.bottleneck ? <details className="pressure">
+                <summary><strong>{worst.label}</strong> · {worst.waiting} waiting · longest wait {minutes(worst.oldestWaitMinutes)}</summary>
+                <p>{plainCause(flow,worst.stage)} {flow.bottleneck.explanation}</p>
+              </details> : <p className="small muted">No bottleneck reported.</p>}
+              {flow.openExceptions.map(x => <p key={x} className="error">{x} · No qualified staff available.</p>)}
+              <div className="queue-tools">
+                <span><i />Waiting</span><span><i />In care</span><span><i />Result or bed</span>
+                <button aria-pressed={stageFilter} onClick={() => setStageFilter(!stageFilter)}>Queues only</button>
+              </div>
+              {!shownStages.length && <p className="muted">{stageFilter ? 'No active service queues.' : 'No patients at any stage.'}</p>}
+              {shownStages.map(s => {
+                const delay = s.kind === 'DELAY'
+                return <div className={'stage-row' + (worst?.stage === s.stage ? ' busiest' : '')} key={s.stage}>
+                  <div><strong>{s.label}</strong><span>{delay ? s.inProgress + ' pending' :
+                    s.waiting + ' waiting · ' + s.inProgress + ' in care'}</span></div>
+                  <div className="stage-track" aria-hidden="true">
+                    <i style={{ width: s.waiting / peak * 100 + '%' }} />
+                    <i className={delay ? 'pending' : ''} style={{ width: s.inProgress / peak * 100 + '%' }} />
+                  </div>
+                  {s.waiting > 0 && <small>Longest wait {minutes(s.oldestWaitMinutes)}</small>}
                 </div>
-              ))}
-              <p className="muted small">Hover a name for details.</p>
-              {canAct && (
-                <details className="more"><summary>Change who is available</summary>
-                  <AvailabilityControl flow={flow} busy={busy}
-                    onChange={(id, available, reason) => act(() => edApi.availability(token, id, available, reason),
-                      (r) => setNotice((r as { message: string }).message))} />
-                  {side === 'B' && <p className="muted small">This happens to the department, so it is applied to both days and the comparison stays fair.</p>}
-                </details>
-              )}
-            </section>
-          )}
-
-          {!compact && <RecentPatients token={token} runId={runId} guard={guard} live={running} onPatient={onPatient} />}
+              })}
+              {waitingForResults > 0 && <p className="muted small">Pending stages include test results and ward beds. A patient can be at multiple stages.</p>}
+              {!stageFilter && <button className="link" onClick={() => setAllStages(!allStages)}>{allStages ? 'Hide empty stages' : 'Show all stages'}</button>}
+            </section>}</div>
+            {side==='B' && flow.decisions.find(e=>['AGENT','ADVISOR','MANAGER'].includes(e.actor??'')) && <details className="card event-note">
+              <summary>Latest intervention or suggestion</summary>{flow.decisions.filter(e=>['AGENT','ADVISOR','MANAGER'].includes(e.actor??'')).slice(0,1).map(e=>
+              <p key={e.minute}>{clockOf(status,e.minute)} · {ACTOR_LABEL[e.actor!]} · {e.detail}</p>)}</details>}
+          </div>
+          {!compact && <details className="card"><summary>Queue history</summary><QueueTrend id={runId}/></details>}
+          {!compact && <details className="card"><summary>Patient list</summary><RecentPatients rows={patients} runId={runId} onPatient={onPatient} /></details>}
         </>
       )}
     </div>
@@ -792,10 +543,10 @@ function FlowPanel({ token, runId, side, compact = false, view = 'flow', isManag
 }
 
 const AI_EVENT_TYPES = ['ROUTED', 'ACTION_EXECUTED', 'SUGGESTION_BLOCKED', 'AGENT_WAKE', 'PRIORITY_RAISED', 'PAGE_SENT', 'PAGE_ESCALATED']
-const AI_ACTORS = new Set(['SMART_ORDER', 'ADVISOR', 'AGENT'])
+const AI_ACTORS = new Set(['SMART_ORDER', 'ADVISOR'])
 
 /**
- * What the AI engine did on the improved day, in plain words: which patients it sent to a different test
+ * What the rules did on the improved day, in plain words: which patients it sent to a different test
  * first (and the finish times it compared), and when it opened the standby X-ray room and why.
  */
 function AiEngineLog({ token, runId, running, status, compact, onPatient }: {
@@ -822,9 +573,9 @@ function AiEngineLog({ token, runId, running, status, compact, onPatient }: {
   const saved = changed.reduce((n, e) => n + orderSaving(e), 0)
   const shown = all ? mine : mine.slice(0, compact ? 3 : 6)
   return (
-    <section className="card ai-log" aria-label="What the AI engine did">
-      <h2>What the AI engine did <span className="muted small">on the {RUN_B_NAME}, so far</span></h2>
-      {mine.length === 0 ? <p className="muted">Nothing yet: no patient has had two tests free at once, and the X-ray queue has stayed short.</p> : (
+    <section className="card ai-log" aria-label="What the rules did">
+      <h2>What the rules did <span className="muted small">on the {RUN_B_NAME}, so far</span></h2>
+      {mine.length === 0 ? <p className="muted">No rule decisions recorded yet.</p> : (
         <>
           <ul className="ai-summary">
             <li><strong>Test order:</strong> checked {orders.length} patient{orders.length === 1 ? '' : 's'} who could start either test.{' '}
@@ -846,7 +597,7 @@ function AiEngineLog({ token, runId, running, status, compact, onPatient }: {
                 <span className="feed-time">{clockOf(status, e.minute)}</span>
                 <span className="badge">{e.type === 'ROUTED' ? 'Test order' : e.type === 'ACTION_EXECUTED' ? 'Opened room'
                   : e.type === 'PAGE_SENT' ? 'Paged on-call' : e.type === 'PAGE_ESCALATED' ? 'Escalated'
-                  : e.type === 'PRIORITY_RAISED' ? 'Seen first' : e.type === 'AGENT_WAKE' ? 'AI assistant' : 'Could not act'}</span>
+                  : e.type === 'PRIORITY_RAISED' ? 'Seen first' : 'Could not act'}</span>
                 <span>{aiSentence(e)}</span>
                 {e.patientId && <button className="link" onClick={() => onPatient(runId, e.patientId!)}>journey</button>}
               </li>
@@ -1065,69 +816,61 @@ function StartPanel({ token, status, busy, act }: {
   const [speed, setSpeed] = useState(30)
   const running = status?.running ?? false
   return (
-    <section className="card simulation" aria-label="ED run controls">
-      <h2>{running ? 'Playback' : 'Start a day'}</h2>
+    <section className={running ? "card simulation playing" : "card simulation"} aria-label="ED run controls">
+      {!running && <div><h2>Choose a scenario</h2><p className="muted">The same patients arrive in both runs. Start with a busy day to see how queues form.</p></div>}
       {!running ? (
         <div className="simulation-controls">
-          <label>Traffic
-            <select value={traffic} onChange={(e) => setTraffic(Number(e.target.value))}>
-              <option value={1.0}>Normal (1.0×)</option>
-              <option value={1.4}>Congested (1.4×)</option>
-              <option value={1.8}>Heavy (1.8×)</option>
-            </select>
-          </label>
-          <SpeedSlider value={speed} onChange={setSpeed} />
-          <label>Day # (optional)
-            <input inputMode="numeric" placeholder="random" value={seed} onChange={(e) => setSeed(e.target.value.replace(/[^0-9]/g, ''))} />
-          </label>
+          <div className="scenario-choice">{TRAFFIC_CHOICES.map(([n,label],i)=><button key={n} aria-pressed={traffic===n} onClick={()=>setTraffic(n)}>
+            <span className="density" aria-hidden="true">{[1,2,3,4,5].map(v=><i key={v} style={{opacity:v<=i*2+1?1:.15,height:6+v*4}}/>)}</span><strong>{i===2?'Heavy congestion':label}</strong><span>{n}× arrivals</span></button>)}</div>
+          <details className="advanced"><summary>Advanced settings · {speed}× speed</summary>
+            <SpeedSlider value={speed} onChange={setSpeed}/>
+            <label>Day number (optional)<input inputMode="numeric" placeholder="Random day" value={seed} onChange={e=>setSeed(e.target.value.replace(/[^0-9]/g,''))}/></label>
+          </details>
           <button className="primary" disabled={busy} onClick={() => act(() => edApi.start(token,
             { traffic, speed, ...(seed ? { seed: Number(seed) } : {}),
               diagnostics: RUN_A_POLICY.diagnostics, advisor: RUN_A_POLICY.advisor,
-              mirrorDiagnostics: RUN_B_POLICY.diagnostics, mirrorAdvisor: RUN_B_POLICY.advisor }))}>Start both days</button>
-          <button className="danger" disabled={busy} onClick={() => {
-            if (window.confirm('Delete all stored ED runs that have ended, with their patients, stages and events? '
-              + 'Comparisons are kept. This cannot be undone.')) act(() => edApi.deleteStoredRuns(token))
-          }}>Delete saved days</button>
+              mirrorDiagnostics: RUN_B_POLICY.diagnostics, mirrorAdvisor: RUN_B_POLICY.advisor }))}><Icon name="play" />{busy ? "Please wait…" : "Start simulation"}</button>
+
         </div>
       ) : null}
       {!running ? (
-        <div className="two-days">
-          <div className="day-card day-a">
-            <strong>{RUN_A_NAME}</strong> <span className="muted small">the baseline, never changed</span>
-            <ul className="small">
-              <li>Tests one at a time: lab first, then X-ray</li>
-              <li>The standby X-ray room stays closed</li>
-              <li>Strictly by priority level, even when someone is about to walk out</li>
-              <li>Nobody steps in, nobody is called in</li>
-            </ul>
+        <details className="scenario"><summary>What changes between the two runs?</summary>
+          <h3>Same patients, two approaches</h3>
+          <p className="muted">Both runs use the same arrivals and staff. Compare waiting times, completed visits and walkouts.</p>
+          <div className="two-days">
+            <div className="day-card day-a">
+              <strong><b>A</b>{RUN_A_NAME}</strong>
+              <p>Lab tests come before X-rays. Patients follow priority order, with no extra staff or rooms called in.</p>
+            </div>
+            <div className="day-card day-b">
+              <strong><b>B</b>{RUN_B_NAME}</strong>
+              <p>Rules adjust test order, open a standby X-ray room and call in doctors as queues grow.</p>
+            </div>
           </div>
-          <div className="day-card day-b">
-            <strong>{RUN_B_NAME}</strong> <span className="muted small">same patients, every improvement on</span>
-            <ul className="small">
-              <li>The AI engine sends each patient to the free test that finishes soonest</li>
-              <li>The AI engine opens the standby X-ray room by itself when 3 or more wait for an X-ray</li>
-              <li>The AI engine sees patients close to walking out before less urgent waits (never before levels 1–2)</li>
-              <li>The AI engine keeps the triage nurses free: routine nursing goes to the nurse who cannot triage first</li>
-              <li>The AI engine pages an on-call doctor to an overflow room when the doctor queue gets long, and escalates to a second</li>
-              <li>The manager can also act during the day; the AI advisor suggests. Current rule settings: AI engine tab</li>
-            </ul>
-          </div>
-        </div>
+          <p className="small muted">To test the AI agent, open <a href="#ed-ai">AI agent</a> after starting the day.</p>
+        </details>
       ) : (
-        <div className="ed-run-buttons">
-          <button disabled={busy} onClick={() => act(() => edApi.step(token, 30))}>+30 min</button>
-          <button disabled={busy} onClick={() => act(() => edApi.step(token, 120))}>+2 h</button>
-          <LiveSpeed speed={status?.speed ?? 30} onCommit={(v) => act(() => edApi.speed(token, v))} />
+        <details className="play-options"><summary>Playback controls · {status?.speed ?? 30}× speed</summary><div className="ed-run-buttons">
+          <details className="controls-more"><summary>Skip or restart</summary><button disabled={busy} onClick={() => act(() => edApi.step(token, 30))}>Skip 30 min</button>
+          <button disabled={busy} onClick={() => act(() => edApi.step(token, 120))}>Skip 2 h</button>
           <button disabled={busy} onClick={() => {
             if (window.confirm('Throw this run away (nothing is stored) and start again from 08:00 with the same settings?'))
               act(() => edApi.restart(token))
-          }}>Restart from 08:00</button>
+          }}>Restart from 08:00</button></details>
+          <LiveSpeed speed={status?.speed ?? 30} onCommit={(v) => act(() => edApi.speed(token, v))} />
           <button className="danger" disabled={busy} onClick={() => act(() => edApi.stop(token))}>Stop and save</button>
-        </div>
+        </div></details>
       )}
       {!running && <details className="more"><summary className="muted small">How this works</summary>
         <p className="muted small">Day runs 08:00–24:00, arrivals stop at 20:00. Same day # = same patients. Both days have the same
           staff: doctors on overlapping shifts (2 at 08–16, 1 at 12–20, 1 at 16–24).</p>
+      </details>}
+      {!running && <details className="saved-days"><summary>Manage saved days</summary>
+        <p>Remove all finished runs and their patient records. Saved comparisons are kept.</p>
+          <button className="danger" disabled={busy} onClick={() => {
+            if (window.confirm('Delete all stored ED runs that have ended, with their patients, stages and events? '
+              + 'Comparisons are kept. This cannot be undone.')) act(() => edApi.deleteStoredRuns(token))
+          }}>Delete saved days</button>
       </details>}
     </section>
   )
@@ -1150,7 +893,7 @@ function SpeedSlider({ value, onChange, onCommit, inline = false }: {
   const clamp = (v: number) => Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(v) || SPEED_MIN))
   return (
     <label className={inline ? 'inline speed-slider' : 'speed-slider'}>
-      <span>Speed: <strong>{value}×</strong> <span className="muted small">sim min per real min · a full day (08:00–24:00) takes {dayTakes(value)}</span></span>
+      <span>Speed: <strong>{value}×</strong> <span className="muted small">· Full day in {dayTakes(value)}</span></span>
       <span className="speed-row">
         <input type="range" min={SPEED_MIN} max={SPEED_MAX} step={1} value={value}
                onChange={(e) => onChange(Number(e.target.value))}
@@ -1199,23 +942,13 @@ function AvailabilityControl({ flow, busy, onChange }: {
   )
 }
 
-function RecentPatients({ token, runId, guard, live, onPatient }: {
-  token: string; runId: number; guard: Guard; live: boolean; onPatient: (runId: number, patientId: string) => void
-}) {
-  const [rows, setRows] = useState<PatientRow[]>([])
-  useEffect(() => {
-    const load = () => guard(() => edApi.patients(token, runId)).then((r) => r && setRows(r))
-    load()
-    if (!live) return
-    const timer = setInterval(load, REFRESH_MS * 2)
-    return () => clearInterval(timer)
-  }, [guard, token, runId, live])
+function RecentPatients({rows,runId,onPatient}:{rows:PatientRow[];runId:number;onPatient:(runId:number,id:string)=>void}) {
   const [all, setAll] = useState(false)
   const everyone = rows.filter((r) => r.outcome === 'IN_PROGRESS').sort((a, b) => (b.minutesInEd ?? 0) - (a.minutesInEd ?? 0))
   const inEd = all ? everyone : everyone.slice(0, 3)
   return (
     <section className="card" aria-label="Patients in the ED">
-      <h2>Top 3 longest in the ED <span className="muted small">click a patient to see their journey</span></h2>
+      <h2>Patients in the ED <span className="muted small">· Longest stays first · Select a patient to follow their journey</span></h2>
       {inEd.length === 0 ? <p className="muted">Nobody in the ED.</p> : (
         <table className="table">
           <thead><tr><th>Patient</th><th>Came in with</th><th>Priority</th><th>Arrived</th><th>Now</th><th className="num">Time in ED</th></tr></thead>
@@ -1279,11 +1012,11 @@ function JourneyView({ token, status, guard, link, onPatient }: {
   const [journey, setJourney] = useState<Journey | null>(null)
   const [metrics, setMetrics] = useState<MetricsView | null>(null)
   const patientId = link && link.runId === runId ? link.patientId : null
-  const liveRun = status?.running && status.runId === runId
+  const liveRun = status?.running && (status.runId === runId || status.mirrorRunId === runId)
 
   useEffect(() => { guard(() => edApi.runs(token)).then((r) => r && setRuns(r)) }, [guard, token, status?.runId])
   useEffect(() => {
-    if (status?.runId && runId !== status.runId && runId !== status.mirrorRunId) setRunId(status.runId)
+    if (status?.runId && runId == null) setRunId(status.runId)
   }, [runId, status?.runId, status?.mirrorRunId])
   // Only when the URL points at another patient: the parent re-renders every few seconds with a new
   // link object, and resetting the box then would undo the user's typing.
@@ -1338,7 +1071,7 @@ function JourneyView({ token, status, guard, link, onPatient }: {
       <section className="card simulation" aria-label="Find a patient">
         <h2>Find a patient journey</h2>
         <div className="simulation-controls journey-filters">
-          <CurrentRunSwitch status={status} runId={runId} onChange={(id) => { setRunId(id); setJourney(null) }} />
+          <CurrentRunSwitch runs={runOptions} status={status} runId={runId} onChange={(id) => { setRunId(id); setJourney(null) }} />
           <label>Priority
             <select value={severity} onChange={(e) => setSeverity(e.target.value as SeverityFilter)}>
               {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => <option key={k} value={k}>{SEVERITY_LABEL[k]}</option>)}
@@ -1575,16 +1308,16 @@ function SummaryView({ token, status, guard, onPatient }: {
 }) {
   const [allColumns, setAllColumns] = useState(false)
   const [runs, setRuns] = useState<RunSummary[]>([])
-  const [runId, setRunId] = useState<number | null>(status?.runId ?? null)
+  const [runId, setRunId] = useState<number | null>(Number(location.hash.split('/')[1]) || status?.runId || null)
   const [severity, setSeverity] = useState<SeverityFilter>('ALL')
   const [state, setState] = useState<StateFilter>('ALL')
   const [summary, setSummary] = useState<RunSummaryView | null>(null)
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'waitMinutes', desc: true })
-  const liveRun = status?.running && status.runId === runId
+  const liveRun = status?.running && (status.runId === runId || status.mirrorRunId === runId)
 
   useEffect(() => { guard(() => edApi.runs(token)).then((r) => r && setRuns(r)) }, [guard, token, status?.runId])
   useEffect(() => {
-    if (status?.runId && runId !== status.runId && runId !== status.mirrorRunId) setRunId(status.runId)
+    if (status?.runId && runId == null) setRunId(status.runId)
   }, [runId, status?.runId, status?.mirrorRunId])
   useEffect(() => {
     if (runId == null) return
@@ -1608,6 +1341,12 @@ function SummaryView({ token, status, guard, onPatient }: {
     const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))
     return sort.desc ? -c : c
   }) : []
+  if(location.hash==='#exports')return <section className="card">
+    <h2>Download a run as CSV</h2><p>Choose a simulation, then select the level of detail.</p>
+    <CurrentRunSwitch runs={runOptions} status={status} runId={runId} onChange={id=>{setSummary(null);setRunId(id)}}/>
+    {summary?<div className="export-buttons">{(['patients','stages','areas'] as const).map(kind=>
+      <button key={kind} onClick={()=>exportCsv(kind)}>Download {kind}</button>)}</div>:<p>{runId?'Loading data…':'Select a run to export.'}</p>}
+  </section>
   const th = (key: SortKey, label: string, num = true) => (
     <th className={`${num ? 'num' : ''} sortable`} onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : num })}>
       {label}{sort.key === key ? (sort.desc ? ' ▼' : ' ▲') : ''}
@@ -1615,10 +1354,11 @@ function SummaryView({ token, status, guard, onPatient }: {
   )
   return (
     <>
+      {status?.runId && status.mirrorRunId && (runId===status.runId || runId===status.mirrorRunId) && <details className="card"><summary>Compare standard and adaptive policies</summary><ImprovementBar key={status.runId} token={token} a={status.runId} b={status.mirrorRunId} running={status.running} guard={guard} onPatient={onPatient}/></details>}
       <section className="card simulation" aria-label="Summary filters">
         <h2>Run summary {summary && <span className="muted small">at {summary.at.clock}{liveRun ? ' (live, updating)' : ''}</span>}</h2>
         <div className="simulation-controls journey-filters">
-          <CurrentRunSwitch status={status} runId={runId} onChange={setRunId} />
+          <CurrentRunSwitch runs={runOptions} status={status} runId={runId} onChange={setRunId} />
           <label>Priority
             <select value={severity} onChange={(e) => setSeverity(e.target.value as SeverityFilter)}>
               {(Object.keys(SEVERITY_LABEL) as SeverityFilter[]).map((k) => <option key={k} value={k}>{SEVERITY_LABEL[k]}</option>)}
@@ -1635,6 +1375,8 @@ function SummaryView({ token, status, guard, onPatient }: {
       {!summary ? <p className="muted center">{runId ? 'Loading…' : 'Start an ED run first.'}</p> : summary.patients === 0
         ? <p className="muted center">No patient matches these filters.</p> : (
         <>
+          {runId && <QueueTrend id={runId}/>}
+          <WaitChart data={summary}/>
           <div className="stats-row">
             <StatCard label="Patients" value={summary.patients}
                       hint={`${summary.completed} completed · ${summary.walkedOut} walked out · ${summary.stillInEd} still in the ED`} />
@@ -1687,7 +1429,7 @@ function SummaryView({ token, status, guard, onPatient }: {
           </div>
           </details>
 
-          <section className="card" aria-label="Per patient">
+          <details className="card"><summary>Individual patient outcomes</summary>
             <h2>Every patient: what happened <span className="muted small">click a column to sort · click an ID for the full journey</span></h2>
             <label className="inline small"><input type="checkbox" checked={allColumns} onChange={(e) => setAllColumns(e.target.checked)} />
               {' '}Show every time column</label>
@@ -1728,7 +1470,7 @@ function SummaryView({ token, status, guard, onPatient }: {
               <button onClick={() => exportCsv('stages')}>Per stage</button>
               <button onClick={() => exportCsv('areas')}>Per area</button>
             </div>
-          </section>
+          </details>
           <p className="muted small">{summary.note}</p>
         </>
       )}
@@ -1785,19 +1527,17 @@ function deltaClass(v: number | null, lowerIsBetter: boolean | null) {
   return (lowerIsBetter ? v < 0 : v > 0) ? 'delta-good' : 'delta-bad'
 }
 
-/** The current day only: a switch between its two runs (no list of older runs). */
-function CurrentRunSwitch({ status, runId, onChange }: { status: EdStatus | null; runId: number | null; onChange: (id: number) => void }) {
-  if (!status?.runId) return <span className="muted small">Start a day first.</span>
-  const a = status.runId, b = status.mirrorRunId
-  if (!b) return null
-  return (
-    <div className="subtabs" role="tablist" aria-label="Which run of the current day">
-      {[[a, RUN_A_NAME], [b, RUN_B_NAME]].map(([id, name]) => (
-        <button key={id} role="tab" aria-selected={runId === id} className={`subtab ${runId === id ? 'active' : ''}`}
-                onClick={() => onChange(id as number)}>{name}</button>
-      ))}
-    </div>
-  )
+function CurrentRunSwitch({ status,runId,onChange,runs }:{status:EdStatus|null;runId:number|null;onChange:(id:number)=>void;runs:RunSummary[]}) {
+  const options = new Map<number,string>()
+  if(status?.runId) options.set(status.runId,'A · Standard process')
+  if(status?.mirrorRunId) options.set(status.mirrorRunId,'B · Adaptive process')
+  if(status?.agentRunId) options.set(status.agentRunId,'C · Acting model')
+  for(const r of runs) if(!options.has(r.id)) options.set(r.id,'#'+r.id+' · '+runName(r))
+  if(runId && !options.has(runId)) options.set(runId,'Run #'+runId)
+  return <label>Current or saved run<select value={runId??''} onChange={e=>onChange(Number(e.target.value))}>
+    {!runId && <option value="" disabled>Select a run</option>}
+    {[...options].map(([id,label])=><option value={id} key={id}>{label}</option>)}
+  </select></label>
 }
 
 function MeasureTable({ title, measures, pair, note }: { title: string; measures: PairMeasure[]; pair: RunPair; note?: string }) {
@@ -2095,4 +1835,71 @@ function ComparisonResult({ stored, configHash }: { stored: StoredComparison; co
       </section>
     </>
   )
+}
+
+/** Keep rule decisions on B distinct from model actions on the optional third run. */
+function LiveDecisions({ token, runId, status, running, onPatient }: {
+  token: string; runId: number; status: EdStatus | null; running: boolean
+  onPatient: (run: number, patient: string) => void
+}) {
+  const separate = status?.agentRunId
+  const [feed, setFeed] = useState<{agent: AgentStatus; rules: EdEvent[]; model: EdEvent[]} | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [mode, setMode] = useState<'All' | 'Rules' | 'Model'>('All')
+  useEffect(() => {
+    let live = true
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const [agent, events, other] = await Promise.all([
+          edApi.agent(token),
+          edApi.events(token, runId, [...new Set([...AI_EVENT_TYPES, ...AGENT_EVENT_TYPES])], 100),
+          separate ? edApi.events(token, separate, AGENT_EVENT_TYPES, 50) : Promise.resolve(null),
+        ])
+        if (!live) return
+        setFeed({agent, rules: events.filter(e => e.actor === 'SMART_ORDER' || e.actor === 'ADVISOR'),
+          model: (other ?? events).filter(e => e.actor === 'AGENT')})
+        setFailed(false)
+      } catch { if (live) setFailed(true) }
+      finally { if (live && running) timer = setTimeout(refresh, REFRESH_MS * 2) }
+    }
+    refresh()
+    return () => { live = false; clearTimeout(timer) }
+  }, [token, runId, separate, running])
+  const agent = feed?.agent
+  const modelState = !running ? 'Run ended' : !agent ? 'Checking…' : agent.thinking ? 'Analyzing' :
+    !agent.on ? 'Off' : agent.mode === 'ACTOR' ? 'Acting' : 'Advising'
+  const rows = [...(mode === 'Model' ? [] : feed?.rules ?? []), ...(mode === 'Rules' ? [] : feed?.model ?? [])]
+    .sort((a,b) => b.minute - a.minute)
+  return <section className="card activity-stream" id="live-decisions" tabIndex={-1}>
+    <div className="board-heading"><h2><Icon name="ai" />Decision feed</h2>{window.location.hash!=='#ed-ai' && <a href="#ed-ai">AI agent ↗</a>}</div>
+    <div className="model-line"><strong>AI model</strong><span>{failed ? 'Status unavailable' : modelState}</span></div>
+    <p className="muted small">{separate ? 'Model actions affect a separate run C. Rules shown here apply to B.'
+      : 'Rules manage this run. The optional AI advisor can suggest changes.'}</p>
+    <div className="stream-filter" role="group" aria-label="Filter decisions">
+      {(['All','Rules','Model'] as const).map(m => <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>{m}</button>)}
+    </div>
+    {failed && <p role="status" className="error">Could not refresh decisions. Entries may be out of date.</p>}
+    {!feed && !failed && <p>Loading decisions…</p>}
+    {feed && !rows.length && <p className="muted">{mode === 'Model' ? 'No model activity recorded in recent events.' : 'No recent decisions to show.'}</p>}
+    <ol className="stream-list">{rows.slice(0, 12).map((e,i) => {
+      const model = e.actor === 'AGENT'
+      const wake = e.type === 'AGENT_WAKE' && wakeParts(e.detail ?? '')
+      const title = ({ ROUTED:'Test order', PRIORITY_RAISED:'Queue priority', PAGE_SENT:'Doctor paged',
+        PAGE_ESCALATED:'Page escalated', AGENT_WAKE:'Model review', FOCUS_ENDED:'Assignment ended' } as Record<string,string>)[e.type]
+        ?? DECISION_LABEL[e.type] ?? e.type
+      return <li key={i} className={model ? 'from-model' : ''}>
+        <div><b>{model ? separate ? 'Model · C' : 'Model' : 'Rule'}</b><strong>{title}</strong><time>{clockOf(status,e.minute)}</time></div>
+        <p>{wake ? wake.why + ' — ' + wake.said : aiSentence(e)}</p>
+        <details className="decision-detail"><summary>Decision details</summary>
+          <p>Source: {model ? 'Language model' : 'Automatic rule'} · Run #{model && separate ? separate : runId}</p>
+          {e.stage && <p>Stage: {e.stage.replaceAll('_',' ').toLowerCase()}</p>}
+          {e.resourceId && <p>Resource: {e.resourceId}</p>}
+          <p>{e.type==='SUGGESTION'?'Recommendation only. No change was applied.':e.type==='ACTION_REJECTED'||e.type==='SUGGESTION_BLOCKED'?'Blocked by validation.':e.type==='AGENT_WAKE'?'Review logged. Check the activity list for any resulting action.':'Recorded event. Compare outcomes in Analytics to assess the overall effect.'}</p>
+          {wake && <p>{wake.calls} tool calls · USD {wake.cost}</p>}
+        </details>
+        {e.patientId && <button className="link" onClick={() => onPatient(model && separate ? separate : runId,e.patientId!)}>Patient {e.patientId} →</button>}
+      </li>
+    })}</ol>
+  </section>
 }

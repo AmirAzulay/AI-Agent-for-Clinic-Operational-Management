@@ -184,7 +184,7 @@ export const ADVISOR_LABEL: Record<AdvisorMode, string> = {
 
 /** The two days of a comparison, in plain words. */
 export const RUN_A_NAME = "Today's process"
-export const RUN_B_NAME = 'AI-improved day'
+export const RUN_B_NAME = 'Adaptive process'
 export const RUN_A_ABOUT = 'Lab, then X-ray. Strict priority order. Nobody steps in.'
 export const RUN_B_ABOUT = 'Same patients. Smart test order, opens X-ray room 2 when needed, sees patients about to walk out sooner, keeps triage nurses free, pages on-call doctors.'
 

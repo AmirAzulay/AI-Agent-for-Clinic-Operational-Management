@@ -18,6 +18,7 @@ WORKDIR /workspace
 
 # Dependencies first, so they stay cached until a pom changes.
 COPY mvnw pom.xml ./
+RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 COPY .mvn .mvn
 COPY clinic-app/pom.xml clinic-app/pom.xml
 RUN --mount=type=cache,target=/root/.m2 \
