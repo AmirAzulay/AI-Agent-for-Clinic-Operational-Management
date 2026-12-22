@@ -30,6 +30,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-clinic-agent-dev-secret-change-me-0123456789abcdef}
       JWT_TTL: ${JWT_TTL:-8h}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # The ED AI agent: off unless ED_AGENT_LLM_ENABLED=true and the model's key is set in .env
       # (GEMINI_API_KEY for a gemini-* model such as gemini-3.1-flash-lite, ANTHROPIC_API_KEY for Claude).
@@ -45,7 +46,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:8080/actuator/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fs http://localhost:8080/ || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 30s

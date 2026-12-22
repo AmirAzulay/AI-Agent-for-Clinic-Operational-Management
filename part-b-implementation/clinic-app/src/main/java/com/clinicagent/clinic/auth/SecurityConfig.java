@@ -2,6 +2,7 @@ package com.clinicagent.clinic.auth;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpMethod;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -19,7 +20,7 @@ import org.springframework.security.web.SecurityFilterChain;
 
 /**
  * Stateless JWT security (NFR: access restricted to authorized users).
- * Public: login, health, API docs. Everything else needs a bearer token issued by {@link JwtService}.
+ * Public: sign-in and the static resources required to render the application. Everything else needs a bearer token issued by {@link JwtService}.
  * Every request re-checks the account ({@link StaffJwtAuthenticationConverter}): only active staff
  * accounts get in, with their current role as a ROLE_* authority for @PreAuthorize checks.
  */
@@ -35,11 +36,9 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/login").permitAll()
-                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
-                        .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
-                        // The dashboard's static files (built into the image); its data still needs a token.
-                        .requestMatchers("/", "/index.html", "/assets/**", "/favicon.ico", "/*.svg", "/*.png").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/clinic.svg", "/favicon.ico",
+                                "/assets/*.js", "/assets/*.css", "/assets/*.woff2", "/reception.png").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(staffConverter)));
         return http.build();

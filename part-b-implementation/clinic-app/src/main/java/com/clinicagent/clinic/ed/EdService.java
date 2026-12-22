@@ -80,6 +80,7 @@ public class EdService {
     static final double AGENT_MIN_WAKE_BUDGET_USD = 0.002;
 
     private static final class Live {
+        ClinicPlan plan = ClinicPlan.DEFAULT;
         long runId;
         EdSimulator sim;
         /** Run B: the same day (same patients) under another policy, advanced in lockstep with A. */
@@ -145,6 +146,22 @@ public class EdService {
         if (pager != null) this.pager = pager;
     }
 
+    public ClinicPlan planFor(long id) {
+        lock.lock();
+        try {
+            if (live != null && (live.runId==id || Objects.equals(live.mirrorRunId,id) || Objects.equals(live.agentRunId,id))) return live.plan;
+        } finally { lock.unlock(); }
+        return ClinicPlan.parse(jdbc.queryForObject("select clinic_plan::text from ed_runs where id=?", String.class,id));
+    }
+
+    public EdConfig configFor(long id) {
+        lock.lock();
+        try {
+            if (live != null && (live.runId==id || Objects.equals(live.mirrorRunId,id) || Objects.equals(live.agentRunId,id))) return live.sim.config();
+        } finally { lock.unlock(); }
+        return planFor(id).apply(config);
+    }
+
     public EdConfig config() {
         return config;
     }
@@ -158,7 +175,10 @@ public class EdService {
     // ------------------------------------------------------------------ live runs
 
     public record StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed,
-                               Boolean autoTick, Policy mirror) {
+                               Boolean autoTick, Policy mirror, ClinicPlan clinicPlan) {
+        public StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed, Boolean autoTick, Policy mirror) {
+            this(seed,traffic,diagnostics,advisor,speed,autoTick,mirror,null);
+        }
         public StartRequest(Long seed, Double traffic, Diagnostics diagnostics, AdvisorMode advisor, Double speed, Boolean autoTick) {
             this(seed, traffic, diagnostics, advisor, speed, autoTick, null);
         }
@@ -183,20 +203,25 @@ public class EdService {
                     request.advisor() != null ? request.advisor() : AdvisorMode.SUGGEST);
             Instant simStart = simStart();
             EdRules rules = currentRules();
-            EdSimulator sim = new EdSimulator(config, EdInputs.generate(config, seed, traffic), policy, rules);
-            long runId = insertRun("LIVE", null, seed, traffic, policy, rules, simStart, "RUNNING", user);
+            ClinicPlan plan = request.clinicPlan()==null ? ClinicPlan.DEFAULT : request.clinicPlan();
+            EdConfig dayConfig = plan.apply(config);
+            EdSimulator sim = new EdSimulator(dayConfig, EdInputs.generate(dayConfig, seed, traffic), policy, rules);
+            long runId = insertRun("LIVE", null, seed, traffic, policy, rules, simStart, "RUNNING", user, plan, dayConfig);
             Live l = new Live();
+            l.plan = plan;
             l.runId = runId;
             l.sim = sim;
             l.simStart = simStart;
             l.speed = speed;
             l.autoTick = request.autoTick() == null || request.autoTick();
             if (request.mirror() != null) {
-                l.mirror = new EdSimulator(config, EdInputs.generate(config, seed, traffic), request.mirror(), rules);
-                l.mirrorRunId = insertRun("LIVE", null, seed, traffic, request.mirror(), rules, simStart, "RUNNING", user);
+                l.mirror = new EdSimulator(dayConfig, sim.inputs(), request.mirror(), rules);
+                l.mirrorRunId = insertRun("LIVE", null, seed, traffic, request.mirror(), rules, simStart, "RUNNING", user, plan, dayConfig);
                 jdbc.update("update ed_runs set mirror_of = ? where id = ?", runId, l.mirrorRunId);
                 log.info("ED run {} mirrors run {} (same patients) with policy {}", l.mirrorRunId, runId, request.mirror());
             }
+            sim.restrictTools(plan.deniedTools());
+            if (l.mirror != null) l.mirror.restrictTools(plan.deniedTools());
             live = l;
             if (agentAutoStart && l.mirror != null && agent != null && agent.unavailableReason().isEmpty()
                     && agentCostToday() < AGENT_DAY_CAP_USD - AGENT_MIN_WAKE_BUDGET_USD) {
@@ -237,7 +262,7 @@ public class EdService {
             StartRequest same = jdbc.queryForObject(
                     "select seed, traffic, diagnostics_policy, advisor_mode from ed_runs where id = ?",
                     (rs, i) -> new StartRequest(rs.getLong(1), rs.getDouble(2), Diagnostics.valueOf(rs.getString(3)),
-                            AdvisorMode.valueOf(rs.getString(4)), l.speed, l.autoTick, mirror), l.runId);
+                            AdvisorMode.valueOf(rs.getString(4)), l.speed, l.autoTick, mirror, l.plan), l.runId);
             live = null;
             jdbc.update("delete from ed_runs where id = ?", l.runId);
             log.info("ED run {} discarded at simulated minute {} and restarted from zero", l.runId, l.sim.now());
@@ -387,10 +412,11 @@ public class EdService {
     /** Turns the agent on, making its own day (run C) first when the day is mirrored. Lock held. */
     private void turnAgentOn(Live l, String by) {
         if (l.mirror != null && l.agentSim == null && agent != null && agent.actsOnItsOwnDay()) {
-            l.agentSim = new EdSimulator(config, l.mirror.inputs(), l.mirror.policy(), l.mirror.rules());
+            l.agentSim = new EdSimulator(l.sim.config(), l.mirror.inputs(), l.mirror.policy(), l.mirror.rules());
+            l.agentSim.restrictTools(l.plan.deniedTools());
             l.agentSim.advanceTo(l.mirror.now());
             l.agentRunId = insertRun("LIVE", null, l.mirror.inputs().seed(), l.mirror.inputs().traffic(), l.mirror.policy(), l.mirror.rules(),
-                    l.simStart, "RUNNING", by);
+                    l.simStart, "RUNNING", by, l.plan, l.sim.config());
             jdbc.update("update ed_runs set mirror_of = ? where id = ?", l.runId, l.agentRunId);
             l.pagerCursor = l.agentSim.eventsFrom(0).size();
             log.info("ED run {} is the AI agent's day: run {} plus the agent", l.agentRunId, l.mirrorRunId);
@@ -455,6 +481,7 @@ public class EdService {
 
     private void completeWake(Live l, EdSimulator sim, int minute, String trigger, EdAgentHook.WakeResult r) {
         l.agentBusy = false;
+        if (r.stopAgent()) l.agentOn = false;
         if (!r.note().startsWith(FAILED_CALL)) l.agentWakes++;
         l.agentCost += r.costUsd();
         l.lastBeat = clock.instant();
@@ -666,6 +693,7 @@ public class EdService {
 
     public Optional<MetricsView> metrics(long runId) {
         return view(runId).map(v -> {
+            EdConfig config = configFor(runId);
             Map<String, java.util.function.Predicate<PatientRecord>> slices = new LinkedHashMap<>();
             slices.put("Route: assessment only", p -> EdInputs.NO_DIAGNOSTICS.equals(p.pathway()));
             slices.put("Route: with diagnostics", p -> EdInputs.WITH_DIAGNOSTICS.equals(p.pathway()));
@@ -887,13 +915,18 @@ public class EdService {
 
     private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, EdRules rules,
                            Instant simStart, String status, String user) {
+        return insertRun(mode,comparisonId,seed,traffic,policy,rules,simStart,status,user,ClinicPlan.DEFAULT,config);
+    }
+
+    private long insertRun(String mode, Long comparisonId, long seed, double traffic, Policy policy, EdRules rules,
+                           Instant simStart, String status, String user, ClinicPlan plan, EdConfig dayConfig) {
         return jdbc.queryForObject("""
                 insert into ed_runs (mode, comparison_id, seed, traffic, diagnostics_policy, advisor_mode, config_version,
-                    config_hash, sim_started_at, sim_now, horizon_minutes, status, created_by, rules)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb) returning id""", Long.class,
+                    config_hash, sim_started_at, sim_now, horizon_minutes, status, created_by, rules, clinic_plan)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb) returning id""", Long.class,
                 mode, comparisonId, seed, traffic, policy.diagnostics().name(), policy.advisor().name(), config.version(),
-                config.hash(), Timestamp.from(simStart), Timestamp.from(simStart), config.clock().horizonMinutes(), status, user,
-                rulesJson(rules));
+                dayConfig.hash(), Timestamp.from(simStart), Timestamp.from(simStart), config.clock().horizonMinutes(), status, user,
+                rulesJson(rules), plan.json());
     }
 
     // ------------------------------------------------------------------ the AI engine's rules
@@ -949,7 +982,7 @@ public class EdService {
         return new RunStatus(runId, true, true, "RUNNING", sim.inputs().seed(), sim.inputs().traffic(), sim.policy(),
                 l.speed, new EdViews.Time(now, clock(l.simStart).apply(now)),
                 l.simStart.atZone(ClinicModel.ZONE).toLocalDate().toString(), sim.horizon(), config.version(),
-                config.hash(), config.notice(), mirrorRunId, mirrorOf, sim == actingSim(l) && l.agentUsed,
+                sim.config().hash(), config.notice(), mirrorRunId, mirrorOf, sim == actingSim(l) && l.agentUsed,
                 mirrorOf == null ? l.agentRunId : null);
     }
 

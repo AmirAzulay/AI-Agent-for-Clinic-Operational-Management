@@ -1,20 +1,21 @@
+import { Malrad } from './Malrad'
 import { useEffect, useState } from 'react'
 import { minutes, type Flow, type PatientRow, type RunSummaryView } from './edApi'
 
 const rooms = [
-  ['Registration','REGISTRATION','M6 5h12v16H6zM9 3h6v4H9zM9 12h6m-6 4h4'],
-  ['Triage','TRIAGE VITALS','M2 12h5l3-9 4 18 3-9h5'],
-  ['Assessment','FIRST_ASSESSMENT','M4 3v6a5 5 0 0 0 10 0V3M9 14v2a5 5 0 0 0 10 0v-4m-2-2a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
-  ['Lab','LAB_DRAW LAB_RESULT','M8 3h8m-6 0v7L4 20h16l-6-10V3m-6 12h8'],
-  ['X-ray','TRANSFER_TO_IMAGING IMAGING IMAGING_REPORT','M4 3h16v18H4zM12 6v12m-4-9 4-2 4 2m-8 4 4-2 4 2m-8 4 4-2 4 2'],
-  ['Reassessment','REASSESSMENT','M4 10a8 8 0 1 1 2 8M4 4v6h6m-1 3 2 2 5-6'],
-  ['Discharge','DISCHARGE','M12 4H4v16h8m-2-8h11m-5-5 5 5-5 5'],
-  ['Bed wait','BED_WAIT','M3 5v15m0-4h18v4m0-4v-6h-9v6M6 11a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
-  ['Ward transfer','TRANSFER_TO_WARD','M3 21V5h12v16M7 9h4M9 7v4m5 4h8l-3-3m3 3-3 3'],
+  ['Registration','REGISTRATION'],
+  ['Triage','TRIAGE VITALS'],
+  ['Assessment','FIRST_ASSESSMENT'],
+  ['Lab','LAB_DRAW LAB_RESULT'],
+  ['X-ray','TRANSFER_TO_IMAGING IMAGING IMAGING_REPORT'],
+  ['Reassessment','REASSESSMENT'],
+  ['Discharge','DISCHARGE'],
+  ['Bed wait','BED_WAIT'],
+  ['Ward transfer','TRANSFER_TO_WARD'],
 ]
 const includes = (i:number,stage:string) => rooms[i][1].split(' ').includes(stage)
 
-export function HospitalMap({flow, patients, open}: {flow:Flow; patients:PatientRow[]; open:(id:string)=>void}) {
+export function HospitalMap({flow, patients, open, highlight, activity, notice}: {activity?:React.ReactNode;notice?:string;highlight?:string; flow:Flow; patients:PatientRow[]; open:(id:string)=>void}) {
   const [selected,select] = useState<number|null>(null)
   const [big,setBig]=useState(false)
   useEffect(()=>{
@@ -23,50 +24,41 @@ export function HospitalMap({flow, patients, open}: {flow:Flow; patients:Patient
     window.addEventListener('keydown',close)
     return ()=>window.removeEventListener('keydown',close)
   },[big])
-  const [still,setStill] = useState(false)
-  const stations = rooms.map(([name,,path],i)=>{
+  const current = rooms.map(([name],i)=>{
     const stages=flow.stages.filter(s=>includes(i,s.stage))
-    const people=patients.filter(p=>p.outcome==='IN_PROGRESS' && stages.some(s=>p.currentStage?.includes(s.label)))
+    const people=patients.filter(p=>p.outcome==='IN_PROGRESS' && stages.some(s=>p.currentStage?.split(', ').some(part=>part===s.label||part===s.label+' (waiting)')))
     const waiting=stages.reduce((n,s)=>n+s.waiting,0)
     const active=stages.reduce((n,s)=>n+s.inProgress,0)
     const hot=stages.some(s=>s.stage===flow.bottleneck?.stage)
-    return {name,path,stages,people,waiting,active,hot}
+    return {name,stages,people,waiting,active,hot}
   })
+  const [snapshot,setSnapshot]=useState<{flow:Flow;stations:typeof current;marked:number}|null>(null)
+  const still=!!snapshot
+  const stations=snapshot?.stations??current
   const index=selected ?? Math.max(0,stations.findIndex(s=>s.hot))
   const focus=stations[index]
-  const staff=flow.resources.filter(r=>r.kind==='STAFF' && r.qualifications.some(q=>includes(index,q)))
-  const drawn=new Set<string>()
+  const staff=(snapshot?.flow??flow).resources.filter(r=>r.kind==='STAFF' && r.qualifications.some(q=>includes(index,q)))
+  const marked=highlight?rooms.findIndex((_,i)=>includes(i,highlight)):-1
   return <section className={big?"ward card expanded-map":"ward card"} onKeyDown={e=>{if(e.key==="Escape")setBig(false)}}>
-    <div className="board-heading"><h2>Hospital map</h2><button onClick={()=>setBig(!big)}>{big?"Exit fullscreen":"Fullscreen"}</button><button onClick={()=>setStill(!still)}>{still?'Animate':'Freeze motion'}</button></div>
-    <div className="map-key"><span>● In progress</span><span>● Waiting</span><span>◆ Bottleneck</span></div>
-    <div className={'floor'+(still?' still':'')}>
-      {stations.map(({name,path,waiting,active,hot},i)=>
-        <button key={name} className={'room'+(hot?' hot':'')} aria-pressed={i===index && (selected!==null || hot)} onClick={()=>select(selected===i?null:i)}>
-          <svg aria-hidden="true" viewBox="0 0 24 24"><path d={path}/></svg>
-          <strong>{name}</strong><span>{waiting} waiting · {active} active</span>
-        </button>)}
-      {stations.flatMap(({people,stages},i)=>people.map((p,j)=>{
-        const id=p.patientId
-        const key=drawn.has(id)?id+'-'+i:id
-        drawn.add(id)
-        if(j>=8)return null
-        const waits=stages.some(s=>p.currentStage?.includes(s.label+' (waiting)'))
-        return <span key={key} aria-hidden="true" className={'person'+(waits?' waits':'')}
-          style={{left:((i%3)+(j+1)/9)*100/3+'%',top:(Math.floor(i/3)+.83)*100/3+'%'}}/>
-      }))}
+    <div className="board-heading"><h2>Emergency Department</h2><button onClick={()=>setBig(!big)}>{big?"Exit fullscreen":"Fullscreen"}</button><button title="Only the animation pauses. The simulation clock keeps running." onClick={()=>setSnapshot(still?null:{flow,stations,marked})}>{still?'Resume animation':'Pause animation'}</button></div>
+    <div className="ed-key"><span>Waiting</span><span>In progress</span><span>Staff</span><span>Bottleneck</span><span>AI action</span></div>
+    <div className="ed-stage">
+    <Malrad stations={stations} flow={snapshot?.flow??flow} paused={still} marked={snapshot?.marked??marked} open={open} selected={selected} select={select}/>
+    {activity&&<details className="ed-panel"><summary>AI activity</summary>{activity}</details>}
+    {!still&&notice&&<span className="ed-notice" role="status">{notice}</span>}
     </div>
-    <p className="muted small">Select a station to inspect it. Icons follow up to eight patients per station between updates. Tests may overlap.</p>
-    <div className="inspect">
+    <p className="muted small">{still?'Map paused at '+snapshot.flow.now.clock+'. The simulation continues.':'Use Ctrl + scroll or the + and − buttons to zoom. Drag to pan.'} Rambam-inspired layout. Icons show a subset. Counts include pending results.</p>
+    {(selected!==null||focus.hot)&&<div className="inspect">
       <div className="board-heading"><h2>{selected===null&&!focus.hot?"No bottleneck reported":focus.name}</h2>{selected!==null && <button onClick={()=>select(null)}>Follow bottleneck</button>}</div>
       {selected===null && focus.hot && <p>{focus.waiting} waiting here · Longest wait {minutes(Math.max(...focus.stages.map(s=>s.oldestWaitMinutes??0)))} · Select the station for details</p>}
-      {(selected!==null || big) && <>
+      {selected!==null && <>
       {focus.stages.map(s=><p key={s.stage}>{s.label} · {s.waiting} waiting · {s.inProgress} {s.kind==='DELAY'?'pending':'in care'}{s.waiting>0?' · Longest wait '+minutes(s.oldestWaitMinutes):''}</p>)}
-      {focus.hot && <p className="warning-text">{flow.bottleneck?.explanation}</p>}
+      {focus.hot && <p className="warning-text">{(snapshot?.flow??flow).bottleneck?.explanation}</p>}
       {staff.length>0 && <p>{staff.filter(r=>r.state==='FREE').length} of {staff.length} qualified staff free</p>}
       {focus.people.map(p=><button className="patient-pill" key={p.patientId} onClick={()=>open(p.patientId)}>Patient {p.patientId} · P{p.priorityLevel} ↗</button>)}
       </>}
-    </div>
-    {flow.openExceptions.map(x=><p className="error" key={x}>{x} · No qualified staff available.</p>)}
+    </div>}
+    {(snapshot?.flow??flow).openExceptions.map(x=><p className="error" key={x}>{x} · No qualified staff available.</p>)}
   </section>
 }
 

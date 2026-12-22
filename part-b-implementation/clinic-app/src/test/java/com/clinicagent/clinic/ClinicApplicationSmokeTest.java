@@ -1,6 +1,11 @@
 package com.clinicagent.clinic;
 
+import com.clinicagent.clinic.auth.AuthController.LoginRequest;
+import com.clinicagent.clinic.auth.AuthController.LoginResponse;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
@@ -13,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Phase 0 smoke test: the application starts against a real PostgreSQL, Flyway applies the
- * schema and seed data, and the health endpoint reports UP without a token.
+ * schema and seed data, and the health endpoint reports UP for authenticated staff.
  */
 class ClinicApplicationSmokeTest extends PostgresIntegrationTest {
 
@@ -48,8 +53,13 @@ class ClinicApplicationSmokeTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void healthEndpointIsPublicAndUp() {
-        ResponseEntity<String> response = rest.getForEntity("/actuator/health", String.class);
+    void authenticatedHealthIsUp() {
+        String token = rest.postForEntity("/api/auth/login",
+                new LoginRequest("manager@clinic.local", "manager123"), LoginResponse.class).getBody().token();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        ResponseEntity<String> response = rest.exchange("/actuator/health", HttpMethod.GET,
+                new HttpEntity<>(headers), String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).contains("\"status\":\"UP\"");
