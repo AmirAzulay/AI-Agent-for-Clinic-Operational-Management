@@ -18,14 +18,14 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * The ED AI agent: an event-driven loop over the Claude API with the backend's checked tools.
+ * The ED AI agent: an event-driven loop over the configured model API with the backend's checked tools.
  * EdService wakes it (a queue forming, a long wait for a clinician) at most every 45 simulated
  * minutes and 20 times a run, pauses the simulated clock meanwhile, and gives it a budget. Each wake
  * sends a short text state (not the whole flow), allows at most {@value #MAX_TURNS} model turns, and
  * stops early if the next turn could exceed the budget.
  *
  * <p>It runs only when all of these hold: {@code ed.agent.llm.enabled=true} (ED_AGENT_LLM_ENABLED),
- * the model's API key is set (ANTHROPIC_API_KEY for Claude, GEMINI_API_KEY for a gemini-* model), a manager turned it on for the run going and confirmed the cost.
+ * the model's API key is set (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY), a manager turned it on for the run going and confirmed the cost.
  * The agent never assigns urgency, orders tests or bypasses a gate: its tools cannot, and the
  * backend checks every call as it checks a manager's.
  */
@@ -35,6 +35,7 @@ public class EdAgentLoop implements EdAgentHook {
     static final int MAX_TURNS = 4;
     /** US dollars per million tokens (input, output), prompts under 100K tokens. */
     static final Map<String, double[]> PRICES = Map.of(
+            OpenAiEdAgentBrain.MODEL, new double[] {0.75, 4.50},
             "claude-haiku-5-5", new double[] {0.10, 0.50},
             "claude-sonnet-5-5", new double[] {2.00, 10.00},
             "claude-opus-5-5", new double[] {4.00, 20.00},
@@ -154,7 +155,8 @@ public class EdAgentLoop implements EdAgentHook {
         return model.startsWith("gemini-");
     }
 
-    private String keyName() {
+    String keyName() {
+        if (OpenAiEdAgentBrain.MODEL.equals(model)) return OpenAiEdAgentBrain.API_KEY_ENV;
         return gemini() ? GeminiEdAgentBrain.API_KEY_ENV : "ANTHROPIC_API_KEY";
     }
 
@@ -164,7 +166,8 @@ public class EdAgentLoop implements EdAgentHook {
     }
 
     private synchronized EdAgentBrain brain() {
-        if (brain == null) brain = gemini() ? new GeminiEdAgentBrain(model) : new AnthropicEdAgentBrain(model);
+        if (brain == null) brain = OpenAiEdAgentBrain.MODEL.equals(model) ? new OpenAiEdAgentBrain()
+                : gemini() ? new GeminiEdAgentBrain(model) : new AnthropicEdAgentBrain(model);
         return brain;
     }
 
@@ -188,8 +191,13 @@ public class EdAgentLoop implements EdAgentHook {
                 said = "stopped early to stay within the budget";
                 break;
             }
-            turn = t == 0 ? session.send("Woken because " + trigger + ".\n\n" + state(runId) + notOffered(blocked))
-                    : session.sendResults(results(turn));
+            try {
+                turn = t == 0 ? session.send("Woken because " + trigger + ".\n\n" + state(runId) + notOffered(blocked))
+                        : session.sendResults(results(turn));
+            } catch (OpenAiEdAgentBrain.LimitError error) {
+                double cost = (in * price[0] + out * price[1]) / 1_000_000;
+                return new WakeResult(cost, in, out, calls, "The agent call failed. " + error.getMessage(), error.stop);
+            }
             in += turn.inputTokens();
             out += turn.outputTokens();
             if (!turn.text().isBlank()) said = turn.text();
@@ -378,7 +386,7 @@ public class EdAgentLoop implements EdAgentHook {
     /** A short text picture of run B now: about a thousand tokens. */
     String state(long runId) {
         EdService.RunView v = ed.view(runId).orElseThrow();
-        EdViews.Flow f = EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
+        EdViews.Flow f = EdViews.flow(ed.configFor(v.runId()), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
         StringBuilder s = new StringBuilder();
         s.append("Time ").append(f.now().clock()).append(" (arrivals stop 20:00, day ends 24:00).\n");
         s.append("Counts: arrived %d, in ED %d, completed %d, walked out %d.\n".formatted(f.counts().arrived(),

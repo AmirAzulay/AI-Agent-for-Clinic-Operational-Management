@@ -1,4 +1,6 @@
 const paths = {
+  hospital:'M4 21V3h16v18H4Zm5 0v-6h6v6M9 9h6m-3-3v6',
+  settings:'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   home: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   flow: 'M2 12h5l3-8 4 16 3-8h5',
   ai: 'M10 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v6m-3-3h6',

@@ -115,9 +115,14 @@ html.night #root .app .welcome {
 }
 
 .sign-in {width:min(420px,92vw);padding:0;border:1px solid var(--border);border-radius:20px;background:var(--bg);color:var(--text)}
-.sign-in::backdrop {background:#071126a8;backdrop-filter:blur(7px)}
+.login-screen {display:grid;place-items:center;min-height:100dvh;padding:24px 0;background:radial-gradient(ellipse at top,color-mix(in srgb,#6366f1 13%,transparent),transparent 68%),var(--surface)}
+.sign-in {box-shadow:0 18px 70px #0c163510;overflow:hidden}
+.sign-in .brand {display:flex;align-items:center;gap:10px;font-size:20px}
+.sign-in h1 {font-size:30px;letter-spacing:-.04em;margin:8px 0 0}
+.sign-in .login-card .primary {margin-top:6px}
+.sign-in .login-card label {font-size:14px;font-weight:600}
+.sign-in .login-card input {padding-left:12px;font-weight:400}
 .sign-in .login-card {display:grid;gap:16px;margin:0;width:100%;padding:28px}
-.sign-in .login-card h2 {font-size:25px;margin:0}
 .sign-in .login-card p {margin:0}
 .sign-in label {display:grid;gap:6px;min-width:0}
 .sign-in input {width:100%;min-width:0}
@@ -181,3 +186,119 @@ html.night #root .app .welcome {
  .team-profile {animation:profile-open .15s ease-out}
 }
 @keyframes profile-open {from{opacity:0}}
+
+/* Shared navigation and the single Home view */
+.app .side>.brand {padding:6px 9px;justify-content:center}
+.side .nav-size {color:var(--muted);font-size:13px}
+.side .mode-switch {font-size:18px}
+.side .mode-switch span {font-size:14px}
+.account-box {border-top:1px solid var(--border);padding-top:10px}
+.account-box>span {display:block;font-weight:650;padding:5px 12px;overflow-wrap:anywhere}
+.account-box small {display:block;color:var(--muted);font-weight:400}
+.mobile-menu {display:none}
+.app .desk main.content {padding-top:clamp(22px,4vw,52px);padding-bottom:32px;gap:18px}
+.desk main h1 {font-size:clamp(28px,3vw,40px);margin:0;letter-spacing:-.045em;line-height:1.14}
+.app .home-page .welcome {min-height:clamp(365px,52vh,545px);grid-template-columns:minmax(0,1.25fr) 1fr;padding-inline:5%}
+.home-page .welcome h1 {font-size:clamp(42px,5.2vw,78px);margin:16px 0;letter-spacing:-.065em}
+.home-page .welcome p {font-size:clamp(16px,1.4vw,20px);line-height:1.6}
+.home-actions,.report-links,.day-heading,.clinic-counts,.agent-update,.agent-update strong {display:flex;align-items:center;flex-wrap:wrap;gap:14px}
+.home-actions {gap:22px}
+.home-actions a {font-weight:700;text-decoration:none}
+.home-actions .launch {margin:0}
+.home-actions a:hover,.steps a:hover {text-decoration:underline}
+.home-guide {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:clamp(24px,4vw,54px) 0 0;padding:0;list-style:none;gap:4%}
+.home-guide li {border-top:1px solid var(--border);padding-top:20px}
+.home-guide b {color:var(--primary);display:block;font-size:14px;margin-bottom:10px}
+.home-guide strong {font-size:clamp(18px,1.6vw,23px);letter-spacing:-.03em}
+.home-guide p {margin:6px 0;color:var(--muted);line-height:1.55}
+.report-links {gap:4px}
+.report-links a {border-radius:9px;padding:9px 12px;text-decoration:none;font-weight:600}
+.app .report-links a:not([aria-current]) {color:var(--muted)}
+.report-links a[aria-current],.report-links a:hover {background:var(--surface)}
+.day-heading {justify-content:space-between}
+.app .desk main:has(.day-heading) {padding-top:24px;gap:14px}
+.steps a {color:inherit;text-decoration:none}
+.app .steps li {background:transparent}
+.clinic-counts {justify-content:space-around;border-block:1px solid var(--border);padding:12px 0;margin-bottom:14px}
+.clinic-counts span {display:flex;gap:10px;align-items:center;font-size:14px;color:var(--muted)}
+.clinic-counts strong {color:var(--text);font-size:21px}
+.agent-update {padding:18px 0}
+.agent-update span {flex:1;min-width:140px;color:var(--muted)}
+.agent-update strong {gap:6px}
+.agent-update svg {color:var(--primary)}
+.app .desk .clinic-extras {margin-block:10px}
+.clinic-extras .patient-board {margin:20px 0}
+.app .playing .ed-run-buttons {display:flex;flex-wrap:wrap;align-items:center;gap:14px;width:100%}
+.playing .controls-more {order:2}
+.playing .danger {order:3}
+.app .desk .simulation.playing {background:none;border:none;padding:0;box-shadow:none}
+.app .desk .steps li {background:none}
+@media(max-width:980px){
+ .revealed .side {box-shadow:10px 0 50px #050d2144}
+ .workspace:not(.revealed) .side>.brand {padding-inline:0}
+}
+@media(max-width:850px){
+ .app .home-page .welcome {grid-template-columns:1fr}
+ .home-guide {grid-template-columns:1fr;gap:20px}
+ .home-guide li {display:grid;grid-template-columns:36px 1fr;padding-top:14px}
+ .home-guide p {grid-column:2}
+ .home-guide b {margin:4px 0 0}
+}
+@media(max-width:680px){
+ .mobile-menu {display:block;align-self:flex-start;margin:14px 4% 0}
+ .app .steps {gap:6px}
+ .app .steps li {gap:4px;font-size:12px;flex-wrap:wrap}
+ .clinic-counts {gap:5px}
+ .clinic-counts span {flex-direction:column;gap:2px;font-size:12px}
+ .app .playing .ed-run-buttons {gap:8px}
+ .home-actions {gap:14px}
+ .home-actions a {font-size:14px}
+ .report-links a {padding:8px;font-size:13px}
+ html {scroll-padding-top:18px}
+}
+@media(prefers-reduced-motion:no-preference){
+ .home-page,.about-us,.day-heading,.results-table {animation:profile-open .2s ease-out}
+}
+
+.app .clinic-counts {margin-bottom:0}
+.app .agent-update {padding:12px 0; font-size:14px}
+.day-start,.live-day {display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.app .day-start .welcome {display:flex;flex-direction:column;align-items:start;justify-content:center;min-height:205px;border-radius:22px;padding:4%}
+.day-start .welcome h1 {font-size:clamp(28px,3.2vw,46px);letter-spacing:-.055em;line-height:1.1;margin:0 0 10px}
+.day-start .welcome p {max-width:45ch;margin:0;line-height:1.55}
+.day-start .simulation-controls:has(.scenario-choice) {display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center}
+.day-start :is(.scenario-choice,.day-ai) {grid-column:1/-1}
+.day-start .day-ai {display:flex;flex-direction:row;gap:12px;align-items:center;border-block:1px solid var(--border);padding:18px 0;cursor:pointer}
+.day-ai small {display:block;color:var(--muted);font-size:14px;margin-top:4px}
+.day-start .day-ai input {width:20px;height:20px;accent-color:#5254d6;flex:none}
+.day-start .advanced {grid-column:1;grid-row:auto}
+.shift-progress,.result-actions,.timeline header,.timeline header strong {display:flex;align-items:center;gap:10px}
+.shift-progress {color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.shift-progress progress {flex:1;height:9px;accent-color:#6165de}
+.live-board {display:grid;grid-template-columns:minmax(0,2.2fr) minmax(265px,1fr);gap:16px;align-items:start;margin-block:16px}
+.live-map {position:relative;min-width:0}
+.day-alert {position:absolute;bottom:8px;right:8px;background:#303069;color:white;border-radius:14px;padding:10px 14px;font-size:13px;pointer-events:none;z-index:3}
+.live-map .room.intervention {outline:3px solid #787aff;box-shadow:0 0 24px #787aff55}
+.app .timeline {display:grid;gap:12px;padding:18px;max-height:620px;overflow:auto;font-size:14px}
+.timeline header {justify-content:space-between;font-size:16px}
+.timeline header span {font-size:13px;color:var(--muted)}
+.timeline .listening {color:var(--normal)}
+.timeline ol {margin:0;padding:0;list-style:none}
+.timeline li {border-left:3px solid #2baf90;padding:0 0 0 12px;margin:12px 0 22px}
+.timeline li.blocked {border-color:#d6a34a}
+.timeline li.advice {border-color:#767aff}
+.timeline time {display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.timeline p,.timeline details {color:var(--muted);line-height:1.5;margin:5px 0;overflow-wrap:anywhere}
+.timeline summary {font-size:13px;cursor:pointer}
+.result-actions {flex-wrap:wrap}
+@media(max-width:1100px){.live-board {grid-template-columns:minmax(0,1fr)}}
+@media(max-width:680px){
+ .day-start .simulation-controls:has(.scenario-choice) {grid-template-columns:minmax(0,1fr);gap:12px}
+ .day-start .simulation-controls .primary {grid-column:1;grid-row:auto;width:100%}
+ .day-start .welcome p {font-size:14px}
+ .day-start .scenario-choice button {min-height:0}
+ .day-start .day-ai {padding:12px 0}
+ .day-ai small {font-size:13px}
+}
+
+.live-board .live-map:only-child {grid-column:1/-1}

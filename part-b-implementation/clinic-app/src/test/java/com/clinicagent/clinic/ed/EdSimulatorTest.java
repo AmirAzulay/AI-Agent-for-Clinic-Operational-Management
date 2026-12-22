@@ -217,7 +217,7 @@ class EdSimulatorTest {
      * X-ray only. The configured durations equal the patients' durations, so the estimates are exact.
      */
     static EdConfig smartFixture() {
-        String yml = new String(resource("ed/ed-fixture.yml"), StandardCharsets.UTF_8);
+        String yml = new String(resource("ed/ed-fixture.yml"), StandardCharsets.UTF_8).replace("\r\n", "\n");
         String[][] swaps = {
                 {"  - { id: RAD, name: Radiographer, qualifications: [RADIOGRAPHY] }",
                         "  - { id: RAD, name: Radiographer, qualifications: [RADIOGRAPHY] }\n"

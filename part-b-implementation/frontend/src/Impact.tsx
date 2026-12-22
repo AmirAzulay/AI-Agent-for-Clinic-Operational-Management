@@ -1,72 +1,86 @@
 import { useEffect, useState } from 'react'
-import { edApi, type EdStatus, type RunPair } from './edApi'
+import { edApi, type RunPair, type RunSummaryView } from './edApi'
+import { decision } from './Activity'
 
-const outcomes = [
+const metrics = [
   ['Average waiting per patient','Average wait','min'],
-  ['Completed (discharged or admitted)','Visits completed',''],
+  ['Completed (discharged or admitted)','Completed visits',''],
   ['Walked out before a clinician','Left before care',''],
+  ['All staff: hours on duty','Staff hours','h'],
 ]
-function value(n:number|null|undefined,unit:string){
+function value(n:number|null|undefined,unit=''){
   return n==null?'—':n.toLocaleString('en-US',{maximumFractionDigits:2})+(unit?' '+unit:'')
 }
+function report(id:number,lines:string[][]){
+  const csv=lines.map(row=>row.map(cell=>'"'+cell.replaceAll('"','""')+'"').join(',')).join('\r\n')
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}))
+  link.download='clinic-day-'+id+'.csv'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
 
-export function Impact({token,status,compact=false}:{token:string;status:EdStatus|null;compact?:boolean}){
-  // The mirror is the matching baseline. The original and mirror alone never measure AI.
-  const baseline=status?.mirrorRunId
-  const actor=status?.agentRunId
-  const left=actor?baseline:status?.runId
-  const right=actor||baseline
-  const running=status?.running
-  const [pair,setPair]=useState<RunPair>()
+export function Impact({token,runId,baseline,actor,finished,again}:{
+  token:string;runId:number;baseline?:number|null;actor?:number|null;finished:boolean;again?:()=>void
+}){
+  const [data,setData]=useState<RunPair>()
+  const [single,setSingle]=useState<RunSummaryView>()
   const [error,setError]=useState(false)
   const [retry,setRetry]=useState(0)
   useEffect(()=>{
-    setError(false)
-    if(!left||!right)return
     let active=true
-    let timer:ReturnType<typeof setTimeout>
-    async function load(a:number,b:number){
-      try {
-        const result=await edApi.pair(token,a,b)
-        if(active){setPair(result);setError(false)}
-      } catch {if(active)setError(true)}
-      finally {if(active&&running)timer=setTimeout(()=>load(a,b),4000)}
+    setError(false)
+    const load=async()=>{
+      if(baseline&&actor){
+        const result=await edApi.pair(token,baseline,actor)
+        if(active)setData(result)
+      }else{
+        const result=await edApi.summary(token,baseline??runId,[],[])
+        if(active)setSingle(result)
+      }
     }
-    load(left,right)
-    return ()=>{active=false;clearTimeout(timer)}
-  },[token,left,right,running,retry])
-  const data=pair && pair.a.runId===left && pair.b.runId===right?pair:null
-  const comparable=!!actor && data?.sameInputs && data.a.now?.minute!=null && data.a.now.minute===data.b.now?.minute
-  const actions=actor?data?.actionsB.filter(a=>a.actor==='AGENT'&&a.type==='ACTION_EXECUTED')??[]:[]
-  const rows=outcomes.map(([key,label,unit])=>{
-    const m=data?.measures.find(item=>item.label===key)
-    const before=actor?m?.a:m?.b
-    const after=actor?m?.b:null
-    const delta=comparable&&before!=null&&after!=null?Number((after-before).toFixed(2)):null
-    return {label,unit,before,after,delta}
+    load().catch(()=>{if(active)setError(true)})
+    return ()=>{active=false}
+  },[token,baseline,actor,runId,retry])
+  if(error)return <p role="alert">Unable to load results. <button onClick={()=>setRetry(retry+1)}>Retry</button></p>
+  if(!data&&!single)return <p role="status">Preparing your report…</p>
+  const comparable=!!data?.sameInputs && data.a.now?.minute!=null && data.a.now.minute===data.b.now?.minute
+  const actions=data?.actionsB.filter(a=>a.actor==='AGENT'&&['ACTION_EXECUTED','ACTION_REJECTED'].includes(a.type))??[]
+  const approved=actions.filter(a=>a.type==='ACTION_EXECUTED').length
+  const plain=[single?.averageWaitMinutes,single?.completed,single?.walkedOut]
+  const rows=metrics.slice(0,data?4:3).map(([key,label,unit],i)=>{
+    const m=data&&[...data.measures,...data.resources].find(x=>x.label===key)
+    const a=data?m?.a:plain[i], b=m?.b
+    const diff=comparable&&a!=null&&b!=null?Number((b-a).toFixed(2)):null
+    const percent=diff!=null&&a?Math.round(1000*diff/a)/10:null
+    const change=diff==null?'—':diff===0?'Same':percent!=null&&percent!==0?(percent>0?'+':'')+percent+'%':(diff>0?'+':'')+value(diff,unit)
+    return {label,unit,a,b,diff,percent,change}
   })
-  const wait=rows[0].delta
-  return <section className="card results-table">
-    {!compact&&<><h1>Does AI help patients wait less?</h1>
-      <p>When a queue grows, the agent can request another doctor or open an extra room.</p></>}
-    {!status?<p>Checking the simulation…</p>:!baseline?<><p>Start a clinic day to measure waiting times and completed visits.</p><a className="launch" href="#ed">Open simulation →</a></>:
-      error?<p role="alert">Could not load results. <button onClick={()=>setRetry(n=>n+1)}>Retry</button></p>:!data?<p>Loading results…</p>:<>
-      {wait!=null&&<strong className="wait-result">{wait===0?'Average waiting time was the same.':value(Math.abs(wait),'min')+(wait<0?' less':' more')+' waiting per patient with AI.'}</strong>}
-      <table>
-        <caption>{running?'Live':'Final'} results · {data.b.now?.clock}</caption>
-        <thead><tr><th scope="col">Patient outcomes</th><th scope="col">Without AI</th><th scope="col">With AI</th>{comparable&&<th scope="col">Change</th>}</tr></thead>
-        <tbody>{rows.map(({label,unit,before,after,delta},i)=><tr key={label}>
-          <th scope="row">{label}</th><td>{value(before,unit)}</td><td>{value(after,unit)}</td>
-          {comparable&&<td className={delta==null||!delta?'':(i===1?delta>0:delta<0)?'benefit':'loss'}>
-            {delta===0?'Same':(delta!=null&&delta>0?'+':'')+value(delta,unit)}
-          </td>}
-        </tr>)}</tbody>
-      </table>
-      {!actor?<p>{running?'No AI results yet.':'AI was not enabled to make decisions on this day.'}</p>:
-        !comparable?<p>These runs have different patients, settings or times. A fair comparison is unavailable.</p>:
-        actions.length?<details><summary>What the agent did ({actions.length})</summary>
-          {actions.map((a,i)=><p key={i}>{a.at?.clock} · {a.detail}</p>)}</details>:<p>No actions by the agent were recorded.</p>}
-      {compact?<a href="#ed-ai">View AI agent →</a>:!running&&<a href="#ed-new">Choose another day →</a>}
-    </>}
+  const wait=rows[0],visits=rows[1].diff
+  const headline=wait.diff==null?'Your clinic day in numbers':wait.diff===0?'Average wait was unchanged':
+    'Patients waited '+(wait.percent?Math.abs(wait.percent)+'%':value(Math.abs(wait.diff),'min'))+(wait.diff<0?' less':' longer')+' with AI'
+  const columns=data?['Outcome','Without AI','With AI','Change']:['Outcome','Result']
+  const lines=rows.map(r=>[r.label,value(r.a,r.unit),...(data?[value(r.b,r.unit),r.change]:[])])
+  return <section className="results-table card">
+    <span className="eyebrow">{finished?'Day complete':'Day ended early'} · {data?.b.now?.clock??single?.at.clock}</span>
+    <h1>{headline}</h1>
+    <p>{!data?'This day ran without an AI comparison.':!comparable?'The runs have different inputs or times. Changes cannot be attributed to AI.':
+      <>The agent made {approved} approved {approved===1?'change':'changes'}. Safety checks blocked {actions.length-approved} {actions.length-approved===1?'request':'requests'}.
+      {visits!=null&&(' '+(visits===0?'Both clinics completed the same number of visits.':'The clinic with AI completed '+Math.abs(visits)+(visits>0?' more':' fewer')+(Math.abs(visits)===1?' visit.':' visits.')))}</>}</p>
+    <table><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead>
+      <tbody>{lines.map(([label,...cells],i)=>{
+        const d=rows[i].diff
+        return <tr key={label}><th scope="row">{label}</th>{cells.map((cell,j)=><td key={j} className={j!==2||!d||i===3?'':(i===1?d>0:d<0)?'benefit':'loss'}>{cell}</td>)}</tr>
+      })}</tbody>
+    </table>
+    {!!actions.length&&<details><summary>AI decisions ({actions.length})</summary>{actions.map((a,i)=>{
+      const info=decision(a.type,a.detail)
+      return <p key={i}><b>{a.at?.clock} · {info.title}</b> — {info.why}</p>
+    })}</details>}
+    <div className="result-actions">
+      {again&&<button className="primary" onClick={again}>Run another simulation</button>}
+      <button onClick={()=>report(runId,[[finished?'Completed day':'Stopped early',headline],columns,...lines,
+        ...actions.map(a=>[a.at?.clock??'',decision(a.type,a.detail).title])])}>Download report ↓</button>
+    </div>
   </section>
 }

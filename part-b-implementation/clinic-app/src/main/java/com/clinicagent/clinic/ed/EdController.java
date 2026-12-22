@@ -71,6 +71,12 @@ public class EdController {
                 c.targets(), c.availabilityChanges());
     }
 
+    @GetMapping("/runs/{runId}/clinic-plan")
+    public ClinicPlan plan(@PathVariable long runId) {
+        ed.runStatus(runId);
+        return ed.planFor(runId);
+    }
+
     @GetMapping("/status")
     public EdService.RunStatus status() {
         return ed.status();
@@ -85,18 +91,18 @@ public class EdController {
             Boolean autoTick,
             /* Run B: the same day (same patients) under this policy, played side by side with run A. */
             Diagnostics mirrorDiagnostics,
-            AdvisorMode mirrorAdvisor) {
+            AdvisorMode mirrorAdvisor, ClinicPlan clinicPlan) {
     }
 
     @PostMapping("/runs")
     @PreAuthorize("hasRole('CLINIC_MANAGER')")
     public EdService.RunStatus start(@Valid @RequestBody(required = false) StartRunRequest body, Authentication auth) {
-        StartRunRequest r = body != null ? body : new StartRunRequest(null, null, null, null, null, null, null, null);
+        StartRunRequest r = body != null ? body : new StartRunRequest(null, null, null, null, null, null, null, null, null);
         EdRecords.Policy mirror = r.mirrorDiagnostics() == null && r.mirrorAdvisor() == null ? null
                 : new EdRecords.Policy(r.mirrorDiagnostics() != null ? r.mirrorDiagnostics() : Diagnostics.SMART,
                 r.mirrorAdvisor() != null ? r.mirrorAdvisor() : AdvisorMode.OFF);
         return ed.start(new EdService.StartRequest(r.seed(), r.traffic(), r.diagnostics(), r.advisor(), r.speed(), r.autoTick(),
-                mirror), auth.getName());
+                mirror, r.clinicPlan()), auth.getName());
     }
 
     @PostMapping("/runs/stop")
@@ -149,7 +155,7 @@ public class EdController {
     @GetMapping("/runs/{runId}/flow")
     public EdViews.Flow flow(@PathVariable long runId) {
         EdService.RunView v = view(runId);
-        return EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
+        return EdViews.flow(ed.configFor(runId), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock());
     }
 
     @GetMapping("/runs/{runId}/metrics")
@@ -169,7 +175,7 @@ public class EdController {
     public EdViews.Summary summary(@PathVariable long runId, @RequestParam(required = false) List<Integer> levels,
                                    @RequestParam(required = false) List<String> outcomes) {
         EdService.RunView v = view(runId);
-        return EdViews.summary(ed.config(), v.records(), v.nowMinute(), v.clock(),
+        return EdViews.summary(ed.configFor(runId), v.records(), v.nowMinute(), v.clock(),
                 levels == null ? java.util.Set.of() : java.util.Set.copyOf(levels),
                 outcomes == null ? java.util.Set.of() : java.util.Set.copyOf(outcomes));
     }
@@ -177,14 +183,14 @@ public class EdController {
     @GetMapping("/runs/{runId}/patients")
     public List<EdViews.PatientRow> patients(@PathVariable long runId, @RequestParam(required = false) String q) {
         EdService.RunView v = view(runId);
-        return EdViews.patients(ed.config(), v.records(), v.nowMinute(), q, v.clock());
+        return EdViews.patients(ed.configFor(runId), v.records(), v.nowMinute(), q, v.clock());
     }
 
     /** One synthetic patient's journey: every stage with its times, time per area, total time in the ED. */
     @GetMapping("/runs/{runId}/patients/{patientId}")
     public EdViews.Journey journey(@PathVariable long runId, @PathVariable String patientId) {
         EdService.RunView v = view(runId);
-        return EdViews.journey(ed.config(), v.records(), patientId, v.nowMinute(), v.clock())
+        return EdViews.journey(ed.configFor(runId), v.records(), patientId, v.nowMinute(), v.clock())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "No patient " + patientId + " in ED run " + runId));
     }
@@ -202,7 +208,7 @@ public class EdController {
     public EdRunPair.Pair pair(@RequestParam long a, @RequestParam long b) {
         if (a == b) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose two different runs");
         EdService.RunView va = view(a), vb = view(b);
-        return EdRunPair.compare(ed.config(), ed.runStatus(a), va, ed.runStatus(b), vb);
+        return EdRunPair.compare(ed.configFor(a), ed.runStatus(a), va, ed.runStatus(b), vb);
     }
 
     private EdService.RunView view(long runId) {

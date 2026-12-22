@@ -29,6 +29,9 @@ public interface EdAgentHook {
         return true;
     }
 
-    record WakeResult(double costUsd, long inputTokens, long outputTokens, int toolCalls, String note) {
+    record WakeResult(double costUsd, long inputTokens, long outputTokens, int toolCalls, String note, boolean stopAgent) {
+        public WakeResult(double costUsd, long inputTokens, long outputTokens, int toolCalls, String note) {
+            this(costUsd, inputTokens, outputTokens, toolCalls, note, false);
+        }
     }
 }

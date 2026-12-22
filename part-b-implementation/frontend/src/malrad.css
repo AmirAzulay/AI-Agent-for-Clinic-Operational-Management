@@ -1,0 +1,111 @@
+.malrad{position:relative;isolation:isolate}
+.ed-pan{overflow:auto;border-radius:14px;scrollbar-width:thin}
+.ed-plan{display:block;width:100%;min-width:710px;font-family:"DM Sans",Arial,sans-serif;user-select:none}
+.ed-zone,.ed-figure[role=button]{cursor:pointer}
+.ed-zone:hover .ed-outline,.ed-zone:focus-visible .ed-outline{stroke:#5283da}
+.ed-figure:hover ellipse,.ed-figure:focus-visible ellipse{fill:#5138cc;opacity:.8}
+.ed-key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;font-weight:650;margin:12px 0}
+.ed-key span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:#dd841b}
+.ed-key span:nth-child(2):before{background:#009e86}
+.ed-key span:nth-child(3):before{background:#4385eb}
+.ed-key span:nth-child(4):before{background:#c34355}
+.ed-key span:nth-child(5):before{background:#8757dc}
+.ed-tip{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);background:#122440;color:white;padding:9px 14px;border-radius:10px;font-size:13px;pointer-events:none;width:max-content;max-width:96%}
+.ed-ecg{stroke-dasharray:34 8;animation:ed-trace 2.5s linear infinite}
+@keyframes ed-trace{to{stroke-dashoffset:-42}}
+.after-dark .ed-plan{filter:brightness(.93) saturate(.94)}
+.frozen *{animation-play-state:paused}
+.app .ward .board-heading{flex-wrap:wrap;gap:8px}
+.app .ward .board-heading h2{font-size:18px}
+.app .live-board:has(.malrad){grid-template-columns:minmax(0,3fr) minmax(245px,1fr)}
+.app .ward.expanded-map{position:fixed;inset:0;z-index:300;overflow:auto;padding:22px max(3%,calc((100vw - 1180px)/2));background:var(--surface)}
+@media(max-width:1260px){.app .live-board:has(.malrad){grid-template-columns:minmax(0,1fr)}}
+@media(min-width:750px){.ed-plan{min-width:0}}
+@media(max-width:749px){.app .ward .board-heading h2{width:100%}.app .ward .board-heading button:first-of-type{margin-left:0}.ed-plan{min-width:690px}}
+@media(prefers-reduced-motion:reduce){.ed-ecg{animation:none}}
+.in-transit .ed-legs{transform-origin:0 -14px;animation:ed-stride .18s ease-in-out infinite alternate}
+@keyframes ed-stride{from{transform:skewX(-15deg)}to{transform:skewX(15deg)}}
+.in-transit .ed-breathe{animation:ed-walk .18s ease-in-out infinite alternate}
+@keyframes ed-walk{to{transform:translateY(-2px)}}
+.frozen .in-transit *{animation-play-state:paused}
+.ward:has(.malrad) .board-heading{display:flex;align-items:center}
+.ward:has(.malrad) .board-heading h2{margin:0}
+
+
+.app .desk main.content:has(.live-day){max-width:none;width:97%;padding-top:10px}
+.app .live-board:has(.malrad){display:block;margin:6px 0}
+.app .live-day{gap:6px}
+.live-day .day-heading h1{margin:0;font-size:24px}
+.app .live-day .clinic-counts{padding:5px 0}
+.app .live-day .clinic-counts strong{font-size:17px}
+.app .live-day .simulation.playing{margin:0}
+.app .ward:has(.malrad){padding:12px;min-width:0}
+.ward:has(.malrad) .ed-key{margin:0 0 8px;font-size:12px}
+.ed-stage{position:relative;isolation:isolate}
+.ed-stage .ed-plan{width:100%;height:auto;min-width:0;border-radius:12px;overflow:hidden;background:#aabcc8}
+.ed-camera{transform-origin:0 0;transition:transform .48s cubic-bezier(.2,.8,.2,1)}
+.moving .ed-camera{transition:none}
+.moving *{cursor:grabbing!important}
+.ed-stage .ed-tools,.ed-panel>summary,.ed-stage .ed-notice{position:absolute;z-index:3;border:1px solid #ffffff30;border-radius:12px;background:#102638f5;color:white;box-shadow:0 4px 16px #14395126}
+.ed-stage .ed-tools{top:6px;left:8px;display:flex;gap:1px;padding:3px}
+.app .ward .ed-tools button{border:0;background:transparent;color:white;font-size:13px;padding:5px 10px;line-height:1.4;min-height:28px}
+.app .ward .ed-tools button:hover,.app .ward .ed-tools button[aria-pressed=true]{background:#415b79}
+.ed-panel>summary{cursor:pointer;top:6px;right:8px;padding:8px 14px;font-size:14px;font-weight:700}
+.ed-panel>summary::marker{color:#b294ff}
+.app .ed-panel .timeline{position:absolute;top:49px;right:8px;z-index:4;width:min(355px,96%);max-height:min(66vh,85%);margin:0;background:var(--surface);box-shadow:0 10px 32px #12334944}
+.ed-stage .ed-notice{top:6px;left:50%;transform:translateX(-50%);background:#5737a4;padding:7px 15px;font-size:14px;pointer-events:none}
+.ed-stage .ed-tip{z-index:2}
+.app .ward.expanded-map:has(.malrad){padding:10px max(1%,calc((100vw - (100dvh - 86px)*1.88)/2));background:var(--bg)}
+@media(min-width:1000px){
+ .live-toolbar:has(.playing){grid-template-columns:minmax(235px,.65fr) minmax(0,1.8fr);column-gap:24px;align-items:center}
+ .live-day .shift-progress{grid-row:2;grid-column:1/-1}
+ .live-day .simulation.playing{grid-column:2;grid-row:1}
+ .live-toolbar .clinic-counts{grid-column:1/-1}
+ .ward:has(.malrad)>.board-heading{margin:0 0 8px}
+ .ward:has(.malrad)>.ed-key{position:absolute;left:32%;top:21px}
+ .ward:not(.expanded-map):has(.malrad){position:relative}
+ .ward.expanded-map:has(.malrad)>.ed-key{position:static}
+}
+@media(max-width:900px){
+ .ed-stage .ed-tools,.ed-panel>summary{top:0}
+ .ed-stage{padding-top:44px}
+ .ed-stage .malrad{position:static}
+ .ed-panel>summary{right:0;font-size:12px}
+ .ed-stage .ed-tools{left:0}
+ .app .ward .ed-tools button{padding:5px 7px}
+ .ed-stage .ed-notice{bottom:0;top:auto;white-space:nowrap;font-size:11px}
+ .ed-stage .ed-tip{bottom:0;font-size:11px}
+ .app .ed-panel .timeline{max-height:72%;padding:10px}
+}
+@media(prefers-reduced-motion:reduce){.ed-camera{transition:none}}
+
+.ed-figure:not(.in-transit) .ed-standing,.ed-figure.in-transit .ed-resting{display:none}
+.ed-plan:focus-visible{outline:3px solid #6c82f3}
+@media(min-width:901px) and (max-width:1150px){.ward:has(.malrad)>.ed-key{position:static}}
+
+
+.live-toolbar{position:sticky;top:0;z-index:25;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:7px 0 0;background:var(--bg);box-shadow:0 5px 12px -10px #13263c66}
+.live-toolbar .day-heading h1::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:#20b68b;vertical-align:middle;margin-right:9px}
+.live-toolbar .clinic-counts{font-variant-numeric:tabular-nums}
+.live-day>div{min-width:0}
+@media(max-width:680px){
+ .app .live-toolbar .ed-run-buttons{gap:5px}
+ .live-toolbar .day-heading h1{font-size:19px}
+ .app .live-toolbar .ed-run-buttons button,.live-toolbar .controls-more summary{padding:6px 8px;font-size:12px}
+ .live-toolbar .shift-progress{font-size:11px}
+ .live-toolbar .clinic-counts span{font-size:11px}
+ .live-toolbar .ed-run-buttons .speed-slider{min-width:0}
+ .app .ward .ed-tools button{padding-inline:5px}
+}
+@media(max-width:680px){
+ .app .live-toolbar .playing .speed-slider{flex:1 1 90px;display:flex;align-items:center;flex-wrap:nowrap;gap:5px}
+ .live-toolbar .playing .speed-slider .muted,.live-toolbar .speed-number{display:none}
+ .live-toolbar .playing .speed-row{flex:1;min-width:32px}
+ .live-toolbar .playing .speed-slider>span:first-child{font-size:11px;white-space:nowrap}
+ .app .live-toolbar .playing .speed-row input[type=range]{height:28px;width:100%}
+ .app .live-toolbar .playing .ed-run-buttons{gap:3px}
+ .app .live-toolbar .clinic-counts span{flex-direction:row;gap:4px}
+ .app .live-toolbar .clinic-counts strong{font-size:14px}
+ .app .live-toolbar .clinic-counts{padding:3px 0}
+ .live-toolbar{gap:2px;padding-top:4px}
+}

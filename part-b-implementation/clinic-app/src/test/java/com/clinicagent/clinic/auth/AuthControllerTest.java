@@ -90,9 +90,11 @@ class AuthControllerTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void anonymousHealthShowsStatusButNoDetails() {
-        String body = rest.getForObject("/actuator/health", String.class);
-
-        assertThat(body).contains("\"status\":\"UP\"").doesNotContain("sizeMb").doesNotContain("components");
+    void anonymousRequestsCannotReadStaffResources() {
+        for (String path : new String[]{"/api/auth/me", "/api/ed/status", "/api/ed/agent",
+                "/actuator/health", "/actuator/info", "/swagger-ui.html", "/v3/api-docs", "/assets/team.jpg"}) {
+            assertThat(rest.getForEntity(path, String.class).getStatusCode())
+                    .as(path).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
     }
 }

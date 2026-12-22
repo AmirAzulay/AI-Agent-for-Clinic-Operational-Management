@@ -1,12 +1,14 @@
+import ClinicSetup from './ClinicSetup'
+import Discover from './Discover'
 import yovelPhoto from './team/yovel.jpg'
 import amiPhoto from './team/ami.jpg'
 import nataliPhoto from './team/natali.png'
 import amirPhoto from './team/amir.png'
-import Overview from './Overview'
+import { Impact } from './Impact'
 import { Brand, Icon } from './Design'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { ROLE_LABELS, type Session } from './api'
-import EdView, { EdTitle, ReconnectBanner, useEdStatus, type EdSection } from './EdView'
+import { useCallback, useEffect, useState } from 'react'
+import { request, ROLE_LABELS, type Session } from './api'
+import EdView, { ReconnectBanner, useEdStatus, type EdSection } from './EdView'
 import Login from './Login'
 import StaffView from './StaffView'
 
@@ -33,13 +35,12 @@ function saveSession(session: Session | null) {
 }
 
 
-import { edApi, runName, type RunSummary } from './edApi'
+import { edApi, type EdStatus, type RunSummary } from './edApi'
 
 const groups = [
-  ['flow','Simulation', [['ed-new','Choose a day','flow'],['ed','Hospital map','flow'],['ed-decisions','Decisions','flow'],['ed-results','Results','flow']]],
-  ['ai','AI agent', [['ed-ai','How the AI agent helps','ai']]],
-  ['summary','Analysis', [['ed-summary','Performance','summary'],['ed-journey','Patient journeys','journey'],['ed-compare','Experiments','compare'],['history','Run history','history'],['exports','Export data','summary']]],
-  ['staff','Operations', [['resources','Staff shifts','resources'],['rooms','Rooms & equipment','resources'],['ed-oncall','On-call alerts','oncall'],['staff','Staff accounts','staff']]],
+  ['flow','Simulation', [['ed','Simulation','flow']]],
+  ['summary','History', [['history','Clinic days','history'],['ed-summary','Performance','summary'],['ed-journey','Patient journeys','journey'],['exports','Export data','summary']]],
+  ['compare','Settings', [['ed-decisions','Decision log','flow'],['resources','Staff shifts','resources'],['rooms','Rooms & equipment','resources'],['ed-oncall','On-call alerts','oncall'],['staff','Staff accounts','staff']]],
 ] as const
 
 const team = [
@@ -69,7 +70,25 @@ const team = [
   },
 ]
 
-function About(){
+function Portrait({src,token}:{src:string;token:string}){
+  const [url,setUrl]=useState('')
+  useEffect(()=>{
+    const controller=new AbortController()
+    let objectUrl=''
+    fetch(src,{signal:controller.signal,headers:{Authorization:'Bearer '+token},redirect:'error',mode:'same-origin'})
+      .then(response=>response.ok?response.blob():null)
+      .then(blob=>{
+        if(blob && !controller.signal.aborted){
+          objectUrl=URL.createObjectURL(blob)
+          setUrl(objectUrl)
+        }
+      }).catch(()=>setUrl(''))
+    return ()=>{controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)}
+  },[src,token])
+  return url?<img src={url} alt=""/>:null
+}
+
+function About({token}:{token:string}){
   const [active,setActive]=useState<number|null>(null)
   useEffect(()=>{
     const outside=(e:PointerEvent)=>{
@@ -102,7 +121,7 @@ function About(){
         <button aria-expanded={active===i} aria-controls={'profile-'+i}
           onFocus={()=>setActive(i)} onPointerDown={e=>{if(e.pointerType==='touch')setActive(i)}}
           onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')setActive(i)}}>
-          <img src={person.photo} alt=""/>
+          <Portrait src={person.photo} token={token}/>
           <strong>{person.name}</strong><small>{person.role}</small>
         </button>
         {active===i&&<section className="team-profile" id={'profile-'+i} aria-label={person.name}>
@@ -119,16 +138,44 @@ function About(){
 
 const route = () => {
   const path=location.hash.slice(1)
-  if(['ed-activity','ed-model','ed-rules'].includes(path))return 'ed-ai'
-  return path==='about'||groups.some(g=>g[2].some(p=>p[0]===path.split('/')[0]))?path:'overview'
+  return ['overview','department','how-ai','about','clinic'].includes(path)||groups.some(g=>g[2].some(p=>p[0]===path.split('/')[0]))?path:'overview'
 }
 export default function App(){
-  const [session,setSession]=useState(loadSession)
+  const [session,setSession]=useState<Session|null>(null)
+  const [checking,setChecking]=useState(()=>!!loadSession())
+  useEffect(()=>{
+    const saved=loadSession()
+    if(!saved){setChecking(false);return}
+    const controller=new AbortController()
+    const timeout=setTimeout(()=>controller.abort(),15000)
+    let active=true
+    request<Pick<Session,'email'|'displayName'|'role'>>('/api/auth/me',{signal:controller.signal},saved.token)
+      .then(user=>{
+        if(active){
+          const verified={...saved,email:user.email,displayName:user.displayName,role:user.role}
+          saveSession(verified)
+          setSession(verified)
+        }
+      })
+      .catch(()=>{if(active)saveSession(null)})
+      .finally(()=>{clearTimeout(timeout);if(active)setChecking(false)})
+    return ()=>{active=false;clearTimeout(timeout);controller.abort()}
+  },[])
   const [path,navigate]=useState(route)
   const [dark,setDark]=useState(()=>localStorage.getItem('clinic-theme')!=='light')
   const logout=useCallback(()=>{saveSession(null);setSession(null);location.hash='overview'},[])
   useEffect(()=>{
-    const sync=()=>navigate(route())
+    if(!session)return
+    const timer=setTimeout(logout,Math.max(0,Date.parse(session.expiresAt)-Date.now()))
+    return ()=>clearTimeout(timer)
+  },[session,logout])
+  useEffect(()=>{
+    const sync=()=>{
+      const next=route()
+      if(next!==location.hash.slice(1))history.replaceState(null,'','#'+next)
+      navigate(next)
+    }
+    sync()
     window.addEventListener('hashchange',sync)
     return ()=>window.removeEventListener('hashchange',sync)
   },[])
@@ -138,10 +185,9 @@ export default function App(){
   },[dark])
   useEffect(()=>{
     window.scrollTo(0,0)
-    document.querySelector<HTMLElement>('main')?.focus({preventScroll:true})
+    if(session)document.querySelector<HTMLElement>('main')?.focus({preventScroll:true})
   },[path,session])
-  const theme=<button className="theme-btn" aria-label={dark?'Switch to light mode':'Switch to dark mode'} title={dark?'Light mode':'Dark mode'} onClick={()=>setDark(!dark)}>{dark?'☀':'☾'}</button>
-  const site=path==='overview'||path==='about'
+
   useEffect(()=>{
     const reveal=(e:Event)=>{
     const item=e.target
@@ -152,36 +198,46 @@ export default function App(){
     return ()=>document.removeEventListener("toggle",reveal,true)
   },[])
   return <div className="app">
-    {(site||!session)&&<header className="public-bar"><a href="#overview"><Brand/></a><nav>
-      <a aria-current={path==='overview'?'page':undefined} href="#overview">Home</a>
-      <a aria-current={path==='about'?'page':undefined} href="#about">About us</a>
-      {theme}{session?<button onClick={logout}>Sign out</button>:<a href="#ed">Sign in</a>}
-    </nav></header>}
-    {site||!session?<main tabIndex={-1} className="content">{path==='about'?<About/>:<Overview/>}
-      {!site&&<Login destination={path==='ed-ai'?'AI comparison':path.startsWith('ed-new')||path==='ed'?'simulation':'clinic workspace'} onLogin={s=>{saveSession(s);setSession(s)}}/>}
-    </main>:<Workspace path={path} session={session} logout={logout} theme={theme}/>}
-    {site&&<footer className="site-footer"><div><Brand/><p>Software Engineering · Braude College of Engineering</p></div>{path!=='about'&&<a href="#about">Meet the team</a>}<button onClick={()=>window.scrollTo(0,0)}>Back to top ↑</button></footer>}
+    {checking?<main className="login-screen" role="status">Checking your session…</main>:
+      session?<Workspace path={path} session={session} logout={logout} dark={dark} toggleTheme={()=>setDark(!dark)}/>:
+      <Login onLogin={s=>{saveSession(s);setSession(s)}}/>}
   </div>
 }
 
-function History({token,logout}:{token:string;logout:()=>void}){
+function History({token,logout,selected}:{token:string;logout:()=>void;selected:number}){
   const [runs,setRuns]=useState<RunSummary[]>()
   const [error,setError]=useState(false)
   useEffect(()=>{edApi.runs(token).then(setRuns).catch(e=>e.status===401?logout():setError(true))},[token,logout])
-  return <section className="card history-list">{error?'Could not load run history.':!runs?'Loading history…':!runs.length?'No saved runs yet.':runs.map(r=>
-    <a key={r.id} href={'#ed-summary/'+r.id}>#{r.id} · {runName(r)} <small>{r.status} →</small></a>)}</section>
+  const days=runs?.filter(r=>r.mode==='LIVE'&&!r.mirrorOf)
+  const day=days?.find(r=>r.id===selected)
+  if(day){
+    const copies=runs!.filter(r=>r.mirrorOf===day.id).sort((a,b)=>a.id-b.id)
+    return <><a href="#history">← All clinic days</a>
+      <Impact key={day.id} token={token} runId={day.id} baseline={day.mirrorRunId} actor={copies[1]?.id??null} finished={day.status==='COMPLETED'}/>
+    </>
+  }
+  return <section className="card history-list">{error?'Could not load run history.':!days?'Loading history…':!days.length?'No saved days yet.':days.map(r=>
+    <a key={r.id} href={r.status==='RUNNING'?'#ed':'#history/'+r.id}>
+      <span>{new Date(r.startedAt).toLocaleString()} · {r.traffic===1?'Normal':r.traffic===1.8?'Extremely busy':r.traffic===1.4?'Busy':r.traffic+'× arrivals'}</span>
+      <small>{r.status==='RUNNING'?'Watch live':r.status==='COMPLETED'?'View results':'Stopped early'} →</small>
+    </a>)}</section>
 }
 
-function Workspace({path,session,logout,theme}:{path:string;session:Session;logout:()=>void;theme:ReactNode}){
+function Workspace({path,session,logout,dark,toggleTheme}:{
+  path:string;session:Session;logout:()=>void;dark:boolean;toggleTheme:()=>void
+}){
   const manager=session.role==='CLINIC_MANAGER'
   const ed=useEdStatus(session.token,logout)
   const [id,run,patient]=path.split('/')
-  const group=groups.find(g=>g[2].some(p=>p[0]===id && (manager||id!=='staff')))
+  const group=groups.find(g=>g[2].some(p=>p[0]===id))
   const page=group?.[2].find(p=>p[0]===id)
-  const [open,setOpen]=useState<string|undefined>(group?.[0])
   const [drawer,setDrawer]=useState(false)
+  const live=id==='ed'&&!!ed.status?.running
+  const [expanded,setExpanded]=useState(false)
+  useEffect(()=>setExpanded(false),[live])
   const [compact,setCompact]=useState(()=>localStorage.getItem('compact-nav')==='true')
-  useEffect(()=>{setOpen(group?.[0]);setDrawer(false)},[path,group])
+  const [advanced,setAdvanced]=useState(false)
+  useEffect(()=>{setDrawer(false);setAdvanced(group?.[0]==='compare')},[path,group])
   useEffect(()=>{
     const escape=(e:KeyboardEvent)=>{if(e.key==='Escape')setDrawer(false)}
     window.addEventListener('keydown',escape)
@@ -189,41 +245,80 @@ function Workspace({path,session,logout,theme}:{path:string;session:Session;logo
   },[])
   const toggle=()=>{
     if(matchMedia('(max-width: 980px)').matches)setDrawer(!drawer)
+    else if(live)setExpanded(!expanded)
     else{setCompact(!compact);localStorage.setItem('compact-nav',String(!compact))}
   }
-  return <div className={'workspace'+(compact?' compact':'')+(drawer?' revealed':'')}>
+  const menu=[
+    ['Discover',[['overview','Overview','home'],['department','Emergency Department','hospital'],['how-ai','How AI Works','ai']]],
+    ['Workspace',[['clinic','Clinic Configuration','settings'],['ed','Simulation','flow'],['history','History','summary']]],
+    ['Project',[['about','About Us','staff']]],
+  ] as const
+  const collapsed=live?!expanded:compact
+  return <div className={'workspace'+(collapsed?' compact':'')+(drawer?' revealed':'')}>
     {drawer&&<button className="shade" aria-label="Close menu" onClick={()=>setDrawer(false)}/>}
     <aside className="side" onClick={e=>{if((e.target as Element).closest('a'))setDrawer(false)}}>
-      <a href="#overview" aria-label="ClinicFlow AI home"><Brand/></a>
+      <Brand/>
+      <button className="nav-size" title="Toggle navigation" onClick={toggle}>☰<span>{drawer?'Close menu':collapsed?'Expand menu':'Collapse menu'}</span></button>
       <nav aria-label="Clinic navigation">
-        <a href="#overview" title="Home" aria-current={!page?'page':undefined}><Icon name="home"/><span>Home</span></a>
-        {groups.map(([icon,title,items])=>icon==='ai'?<a key={icon} href="#ed-ai" title={title} aria-current={id==='ed-ai'?'page':undefined}><Icon name={icon}/><span>{title}</span></a>:<div key={icon}>
-          <button title={title} aria-expanded={open===icon} className={group?.[0]===icon?'chosen':''} onClick={()=>{
-            if(matchMedia('(max-width: 980px)').matches&&!drawer){setDrawer(true);setOpen(icon)}
-            else if(compact&&!drawer){toggle();setOpen(icon)}
-            else setOpen(open===icon?undefined:icon)
-          }}><Icon name={icon}/><span>{title}</span><i>{open===icon?'−':'+'}</i></button>
-          {open===icon&&<div className="sub-links">{items.map(([key,label])=>key==='staff'&&!manager?null:<a key={key} aria-current={id===key?'page':undefined} href={'#'+key}>{label}</a>)}</div>}
+        {menu.map(([title,items])=><div className="nav-cluster" key={title}>
+          <span className="nav-group">{title}</span>
+          {items.map(([key,label,icon])=><a key={key} href={'#'+key} title={label} aria-label={label}
+            aria-current={id===key||(key==='history'&&group?.[0]==='summary')?'page':undefined}>
+            <Icon name={icon}/><span>{label}</span>{key==='ed'&&ed.status?.running&&<b className="run-dot" aria-label="Running"/>}
+          </a>)}
         </div>)}
+      <button title="Settings" aria-expanded={advanced} className={group?.[0]==='compare'?'chosen':''} onClick={()=>{
+        if(matchMedia('(max-width: 980px)').matches&&!drawer){setDrawer(true);setAdvanced(true)}
+        else if(collapsed&&!drawer){toggle();setAdvanced(true)}
+        else setAdvanced(!advanced)
+      }}><Icon name="settings"/><span>Settings</span><i>{advanced?'−':'+'}</i></button>
+      {advanced&&<div className="sub-links">{groups[2][2].map(([key,label])=>key==='staff'&&!manager?null:
+        <a key={key} aria-current={id===key?'page':undefined} href={'#'+key}>{label}</a>)}</div>}
       </nav>
-      <a href="#about" title="About us"><Icon name="staff"/><span>About us</span></a>
+      {ed.status?.running&&!live&&<RunLink key={ed.status.runId} token={session.token} status={ed.status}/>}
+      <button className="mode-switch" onClick={toggleTheme} title={dark?'Light mode':'Dark mode'}>{dark?'☀':'☾'}<span>{dark?'Light mode':'Dark mode'}</span></button>
+      <div className="account-box"><span>{session.displayName}<small>{ROLE_LABELS[session.role]}</small></span>
+        <button title="Sign out" onClick={logout}>⇥<span>Sign out</span></button></div>
     </aside>
     <div className="desk">
-      <header className="desk-bar"><button aria-label="Toggle navigation" onClick={toggle}>☰</button>
-        <a href="#overview">Home</a>{group&&<span> / {group[1]}</span>}
-        <small className={ed.offline?'lost':''}>{ed.offline?'Reconnecting':ed.status?.running?'● Live':ed.status?'● Ready':'Connecting'}</small>{theme}
-        <details className="profile"><summary aria-label="Account">{session.displayName.slice(0,1)}</summary><div><b>{session.displayName}</b><small>{ROLE_LABELS[session.role]}</small><button onClick={logout}>Sign out</button></div></details>
-      </header>
+      <button className="mobile-menu" aria-label="Open navigation" onClick={toggle}>☰ Menu</button>
       <main className="content" tabIndex={-1}>
         {ed.offline&&<ReconnectBanner/>}
-        {page?<>{page[2]!=='ai'&&<div className="page-title"><div><span className="eyebrow">{group?.[1]}</span><h1>{page[1]}</h1></div><EdTitle status={ed.status}/></div>}
+        {path==='clinic'?<ClinicSetup token={session.token} running={!!ed.status?.running} manager={manager}/>: (path==='overview'||path==='department'||path==='how-ai')?<Discover key={path} page={path} running={!!ed.status?.running}/>:path==='about'?<About token={session.token}/>:!page?null:
+        page[2]==='staff'&&!manager?<p>Only managers can edit staff accounts.</p>:<>
+          {group?.[0]==='summary'?<><h1>History</h1><nav className="report-links" aria-label="Reports">
+            {groups[1][2].map(([key,label])=><a key={key} href={'#'+key} aria-current={id===key?'page':undefined}>{label}</a>)}
+          </nav></>:group?.[0]==='compare'?<h1>{page[1]}</h1>:null}
           {page[2]==='staff'?<StaffView token={session.token} currentEmail={session.email} onUnauthorized={logout}/>:
-            page[2]==='history'?<History token={session.token} logout={logout}/>:
+            page[2]==='history'?<History selected={Number(run)} token={session.token} logout={logout}/>:
             <EdView key={path} token={session.token} isManager={manager} section={page[2] as EdSection} onUnauthorized={logout} status={ed.status} reloadStatus={ed.reload}
-            journeyLink={Number(run)>0&&patient&&/^[A-Za-z0-9-]+$/.test(patient)?{runId:Number(run),patientId:patient}:null}/>}</>:
-          <Overview/>}
+              journeyLink={Number(run)>0&&patient&&/^[A-Za-z0-9-]+$/.test(patient)?{runId:Number(run),patientId:patient}:null}/>}
+        </>}
       </main>
-      <footer className="desk-foot">ClinicFlow AI · Synthetic patients <a href="#about">About us</a></footer>
     </div>
   </div>
+}
+
+function RunLink({status,token}:{status:EdStatus;token:string}){
+  const id=status.agentRunId??status.mirrorRunId??status.runId
+  const [count,setCount]=useState<number>()
+  useEffect(()=>{
+    if(!id)return
+    let active=true
+    let timer:ReturnType<typeof setTimeout>
+    const poll=async()=>{
+      try{
+        const result=await edApi.flow(token,id)
+        if(active)setCount(result.counts.inProgress)
+      }catch{if(active)setCount(undefined)}
+      finally{if(active)timer=setTimeout(poll,5000)}
+    }
+    poll()
+    return ()=>{active=false;clearTimeout(timer)}
+  },[id,token])
+  return <a className="run-link" href="#ed" title="Return to simulation" aria-label="Return to simulation">
+    <b className="run-dot"/><span>Simulation running</span>
+    <span>{status.now?.clock}{count!=null&&' · '+count+' in care or waiting'}</span>
+    <span><progress max={status.horizonMinute||960} value={status.now?.minute??0}/>Return to simulation →</span>
+  </a>
 }

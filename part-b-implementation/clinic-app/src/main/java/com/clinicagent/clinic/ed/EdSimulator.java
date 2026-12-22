@@ -282,7 +282,20 @@ public final class EdSimulator {
      * Opens a standby station, if {@link EdActionValidator#openStation} allows it now. A rejected
      * request changes nothing; it is logged with its reason and recorded for staff review.
      */
+    private java.util.Set<String> deniedTools = java.util.Set.of();
+
+    void restrictTools(java.util.Set<String> denied) {
+        deniedTools = java.util.Set.copyOf(denied);
+    }
+
+    private ActionResult denied(String tool) {
+        String reason = "Disabled by the clinic manager: " + tool;
+        record("ACTION_REJECTED", null, null, null, "AGENT", reason);
+        return new ActionResult(false, reason);
+    }
+
     public ActionResult openStation(String stationId, String actor, String reason) {
+        if ("AGENT".equals(actor) && deniedTools.contains("open_ed_station")) return denied("open_ed_station");
         ActionResult result = openStationNow(stationId, actor, reason);
         if (result.executed()) settle();
         return result;
@@ -308,6 +321,7 @@ public final class EdSimulator {
      * patient must visit anyway; {@link EdActionValidator#route} rejects anything else.
      */
     public ActionResult routePatient(String patientId, String stageCode, String actor, String reason) {
+        if ("AGENT".equals(actor) && deniedTools.contains("route_ed_patient")) return denied("route_ed_patient");
         Pat p = patientId == null ? null : byId.get(patientId.strip());
         Stg s = p == null || stageCode == null ? null : p.stage(stageCode.strip());
         String group = s == null ? null : step(p, s).group();
@@ -351,6 +365,7 @@ public final class EdSimulator {
      * It changes who does a stage, never what a patient needs or the order of urgency.
      */
     public ActionResult focusStaff(String staffId, String stageCode, Integer minutes, String actor, String reason) {
+        if ("AGENT".equals(actor) && deniedTools.contains("keep_staff_on_stage")) return denied("keep_staff_on_stage");
         Res r = staffId == null ? null : resources.get(staffId.strip());
         EdConfig.StageDef def = stageCode == null ? null : config.stages().get(stageCode.strip());
         Optional<String> rejection = EdActionValidator.reason(reason).or(() -> {
@@ -423,6 +438,7 @@ public final class EdSimulator {
     }
 
     public ActionResult pageOnCall(String actor, String reason) {
+        if ("AGENT".equals(actor) && deniedTools.contains("page_on_call_doctor")) return denied("page_on_call_doctor");
         EdConfig.OnCall oc = config.onCall();
         Res doctor = pageableDoctor();
         String room = freeOverflowRoom();
@@ -491,6 +507,7 @@ public final class EdSimulator {
         if (finished()) {
             blocked.put("keep_staff_on_stage", "the day is over");
         }
+        deniedTools.forEach(tool -> blocked.put(tool, "disabled by the clinic manager"));
         return blocked;
     }
 

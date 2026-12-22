@@ -76,7 +76,7 @@ public class EdToolService {
         if (runId == null || patientId == null || patientId.isBlank()) return rejectedRead(params, "runId and patientId are required");
         Optional<EdService.RunView> v = ed.view(runId);
         if (v.isEmpty()) return rejectedRead(params, "no ED run " + runId);
-        Optional<EdViews.Journey> j = EdViews.journey(ed.config(), v.get().records(), patientId.strip(), v.get().nowMinute(), v.get().clock());
+        Optional<EdViews.Journey> j = EdViews.journey(ed.configFor(runId), v.get().records(), patientId.strip(), v.get().nowMinute(), v.get().clock());
         if (j.isEmpty()) return rejectedRead(params, "no patient " + patientId + " in ED run " + runId);
         logRead(params, "OK");
         return ToolResult.done("Journey of " + j.get().patientId() + " in ED run " + runId + ".", Map.of("journey", j.get()));
@@ -134,7 +134,7 @@ public class EdToolService {
         Optional<Long> runId = ed.actingRunId().or(ed::currentRunId);
         EdService.RunStatus status = runId.map(ed::runStatus).orElseGet(ed::status);
         EdViews.Flow flow = runId.flatMap(ed::view)
-                .map(v -> EdViews.flow(ed.config(), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock()))
+                .map(v -> EdViews.flow(ed.configFor(v.runId()), v.records(), v.resources(), v.openExceptions(), v.nowMinute(), v.finished(), v.clock()))
                 .orElse(null);
         log(AgentTool.ED_READ_STATE, Map.of(), "read the ED state", "OK", true);
         return new EdStateView(status.running(), status.runId(), status.now() == null ? null : status.now().clock(),

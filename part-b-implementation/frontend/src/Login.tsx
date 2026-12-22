@@ -1,14 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { api, ApiError, type Session } from './api'
 
-export default function Login({ onLogin, destination }: { destination:string; onLogin: (session: Session) => void }) {
-  const dialog=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{
-    const el=dialog.current!
-    el.showModal()
-    return ()=>el.close()
-  },[])
-  const cancel=()=>{location.hash='overview'}
+import { Brand } from './Design'
+
+export default function Login({onLogin}:{onLogin:(session:Session)=>void}){
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -20,7 +15,7 @@ export default function Login({ onLogin, destination }: { destination:string; on
     setBusy(true)
     setError(null)
     try {
-      onLogin(await api.login(email, password))
+      onLogin(await api.login(email.trim(), password))
     } catch (e) {
       setError(e instanceof ApiError && e.status === 401
         ? 'Wrong email or password.'
@@ -31,10 +26,10 @@ export default function Login({ onLogin, destination }: { destination:string; on
   }
 
   return (
-    <dialog className="sign-in" ref={dialog} aria-labelledby="login-title" onCancel={cancel}>
+    <main className="login-screen"><section className="sign-in" aria-labelledby="login-title">
       <form className="card login-card" onSubmit={submit}>
-        <h2 id="login-title">Sign in to continue</h2>
-        <p className="muted">Your {destination} will open after sign-in.</p>
+        <Brand/>
+        <h1 id="login-title">Sign in</h1>
         <label>
           Email
           <input type="email" placeholder="name@clinic.local" autoComplete="username" value={email} required autoFocus
@@ -48,8 +43,7 @@ export default function Login({ onLogin, destination }: { destination:string; on
         </label>
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-<button type="button" onClick={cancel}>Back to home</button>
       </form>
-    </dialog>
+    </section></main>
   )
 }

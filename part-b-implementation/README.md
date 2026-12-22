@@ -85,8 +85,8 @@ cd frontend && npm install && npm run dev
 |---|---|
 | http://localhost:5173 | Dashboard from the Vite dev server (hot reload while you edit it) |
 | http://localhost:8080 | The same dashboard as built into the Docker image (`docker compose up`), and on Render |
-| http://localhost:8080/actuator/health | clinic-app health, including PostgreSQL |
-| http://localhost:8080/swagger-ui.html | clinic-app API docs |
+| http://localhost:8080/actuator/health | clinic-app health, including PostgreSQL (staff bearer token required) |
+| http://localhost:8080/swagger-ui.html | clinic-app API docs (staff bearer token required) |
 | `localhost:5432` | PostgreSQL. Database, user and password `clinic`. Connect with any client (IntelliJ Database tool, `psql`, DBeaver) |
 
 Stop everything with `docker compose down`. Add `-v` to also delete the database data.

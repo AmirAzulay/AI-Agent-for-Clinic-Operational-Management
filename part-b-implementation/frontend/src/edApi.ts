@@ -123,7 +123,7 @@ export interface RulesView { rules: RuleSetting[]; proposals: RuleProposal[]; te
   designerAvailable: boolean; designerUnavailableReason: string | null; model: string | null; lastAiDay: number | null }
 export interface DesignResult { proposal: RuleProposal | null; note: string; costUsd: number }
 
-export interface StartEdRun { seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number
+export interface StartEdRun { clinicPlan?:import('./ClinicSetup').ClinicPlan; seed?: number; traffic: number; diagnostics: Diagnostics; advisor: AdvisorMode; speed: number
   mirrorDiagnostics?: Diagnostics; mirrorAdvisor?: AdvisorMode }
 export interface CompareRequest { seedCount: number; firstSeed: number; trafficLevels: number[]
   baselineDiagnostics: Diagnostics; baselineAdvisor: AdvisorMode; candidateDiagnostics: Diagnostics; candidateAdvisor: AdvisorMode }
