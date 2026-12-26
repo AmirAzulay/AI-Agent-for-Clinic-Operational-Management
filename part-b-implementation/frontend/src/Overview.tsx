@@ -3,7 +3,7 @@ export default function Overview({running,hasDay}:{running:boolean;hasDay:boolea
     <section className="welcome">
       <div>
         <span className="eyebrow">Emergency department simulator</span>
-        <h1>ClinicFlow <em>AI</em></h1>
+        <h1>EDIQ</h1>
         <p>Can AI shorten the wait for care? Follow patients through a simulated clinic and compare the same day with and without AI.</p>
         <div className="home-actions">
           <a className="launch" href={running?'#ed':'#ed-new'}>{running?'Resume simulation':'Start simulation'} →</a>

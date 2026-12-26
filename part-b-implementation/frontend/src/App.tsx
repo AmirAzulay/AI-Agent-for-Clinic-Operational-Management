@@ -1,3 +1,4 @@
+import naomiPhoto from './team/naomi.webp'
 import ClinicSetup from './ClinicSetup'
 import Discover from './Discover'
 import yovelPhoto from './team/yovel.jpg'
@@ -63,6 +64,11 @@ const team = [
     bio:'Dr. Levi earned her Ph.D. at the Technion and previously worked at Intel and in the Israeli Air Force. She teaches and researches cloud computing, software architecture and model-based systems engineering.',
   },
   {
+    photo:naomiPhoto, linkedin:'https://www.linkedin.com/in/naomi-unkelos-shpigel-phd-48573a3/',
+    name:'Dr. Naomi Unkelos-Shpigel', role:'Lecturer, Braude College of Engineering',
+    bio:'Dr. Naomi Unkelos-Shpigel earned her Ph.D. from the University of Haifa and is an award-winning lecturer in the Department of Software Engineering at Braude College of Engineering. She teaches and researches Augmented Reality, Industry 4.0, Physical AI, and the integration of AI agents into software engineering.',
+  },
+  {
     photo:amiPhoto, linkedin:'https://www.linkedin.com/in/ami-harel-34698b6/',
     name:'Ami Harel', role:'Project Mentor',
     title:'CEO of End To End Systems',
@@ -88,57 +94,50 @@ function Portrait({src,token}:{src:string;token:string}){
   return url?<img src={url} alt=""/>:null
 }
 
-function About({token}:{token:string}){
-  const [active,setActive]=useState<number|null>(null)
-  useEffect(()=>{
-    const outside=(e:PointerEvent)=>{
-      if(e.target instanceof Element&&!e.target.closest('.team-member'))setActive(null)
-    }
-    const escape=(e:KeyboardEvent)=>{if(e.key==='Escape')setActive(null)}
-    document.addEventListener('pointerdown',outside)
-    document.addEventListener('keydown',escape)
-    return ()=>{
-      document.removeEventListener('pointerdown',outside)
-      document.removeEventListener('keydown',escape)
-    }
-  },[])
-  return <article className="about-us">
-    <span className="eyebrow">Braude College of Engineering</span>
-    <h1>Meet the team</h1>
-    <p><span className="hover-hint">Hover over a portrait to meet the team.</span><span className="tap-hint">Tap a portrait to meet the team.</span></p>
-    <div className="team-circle">
-      <svg viewBox="0 0 400 400" aria-hidden="true">
-        <circle cx="200" cy="200" r="155.56"/>
-        <path d="M90 90L310 310M310 90L90 310" strokeDasharray="3 5"/>
-        {[ [200,44.44],[355.56,200],[200,355.56],[44.44,200] ].map(([cx,cy])=>
-          <circle key={cx+'-'+cy} cx={cx} cy={cy} r="3" fill="currentColor"/>)}
-      </svg>
-      <div className="team-core"><img src="/clinic.svg" alt="" width="36" height="36"/>ClinicFlow AI</div>
-      {team.map((person,i)=><div className="team-member" key={person.name}
-        onPointerEnter={e=>{if(e.pointerType!=='touch')setActive(i)}}
-        onPointerLeave={e=>{if(e.pointerType!=='touch')setActive(n=>n===i?null:n)}}
-        onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setActive(n=>n===i?null:n)}}>
-        <button aria-expanded={active===i} aria-controls={'profile-'+i}
-          onFocus={()=>setActive(i)} onPointerDown={e=>{if(e.pointerType==='touch')setActive(i)}}
-          onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')setActive(i)}}>
-          <Portrait src={person.photo} token={token}/>
-          <strong>{person.name}</strong><small>{person.role}</small>
-        </button>
-        {active===i&&<section className="team-profile" id={'profile-'+i} aria-label={person.name}>
-          <span className="eyebrow">{person.role}</span>
-          <h2>{person.fullName??person.name}</h2>
-          <strong>{person.title}</strong>
-          <p>{person.bio}</p>
-          <a href={person.linkedin} target="_blank" rel="noopener noreferrer">View LinkedIn profile ↗</a>
-        </section>}
-      </div>)}
+function Team({token}:{token:string}){
+  const [profile,select]=useState<number|null>(null)
+  const person=profile===null?null:team[profile]
+  return <section id="team" aria-labelledby="team-heading" onKeyDown={e=>{if(e.key==='Escape')select(null)}}>
+    <svg width="72" height="32" viewBox="0 0 72 32" aria-hidden="true">
+      <path d="M0 17H19L24 11L30 23L37 2L43 29L49 13L53 17H72" fill="none" stroke="currentColor" strokeWidth="2"/>
+    </svg>
+    <h2 id="team-heading">Meet the Team</h2>
+    <div className="team-layout">
+      <div className="orbit">
+        <img src="/clinic.svg" alt="EDIQ"/>
+        {team.map((member,i)=><button type="button" key={member.name}
+          aria-label={member.name} aria-expanded={profile===i} aria-controls="team-profile"
+          onPointerEnter={e=>{if(e.pointerType==='mouse')select(i)}}
+          onClick={()=>select(i)}>
+          <Portrait src={member.photo} token={token}/>
+          {i<2&&<strong>{member.name}</strong>}
+        </button>)}
+      </div>
+      <aside className="contacts">
+        <h3>Contact Us</h3>
+        {team.map(member=><a key={member.name} href={member.linkedin} target="_blank" rel="noopener noreferrer"
+          aria-label={member.name+' on LinkedIn'}>
+          <span><Portrait src={member.photo} token={token}/></span>
+          <div>{member.name}<small>{member.role}</small></div>
+          <b aria-hidden="true">in</b>
+        </a>)}
+      </aside>
+      <div id="team-profile" aria-live="polite">
+        {person&&<><button type="button" aria-label="Close profile" onClick={()=>select(null)}>×</button>
+          <strong>{person.name}</strong><p>{person.bio}</p>
+          <a href={person.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn ↗</a></>}
+      </div>
     </div>
-  </article>
+    <footer>
+      <strong>Software Engineering Final Project · Braude College of Engineering</strong>
+      <p>EDIQ simulates emergency department operations at Rambam Health Care Campus in Haifa. The team can test decisions without affecting real patients.</p>
+    </footer>
+  </section>
 }
 
 const route = () => {
   const path=location.hash.slice(1)
-  return ['overview','department','how-ai','about','clinic'].includes(path)||groups.some(g=>g[2].some(p=>p[0]===path.split('/')[0]))?path:'overview'
+  return ['overview','department','how-ai','clinic'].includes(path)||groups.some(g=>g[2].some(p=>p[0]===path.split('/')[0]))?path:'overview'
 }
 export default function App(){
   const [session,setSession]=useState<Session|null>(null)
@@ -251,7 +250,7 @@ function Workspace({path,session,logout,dark,toggleTheme}:{
   const menu=[
     ['Discover',[['overview','Overview','home'],['department','Emergency Department','hospital'],['how-ai','How AI Works','ai']]],
     ['Workspace',[['clinic','Clinic Configuration','settings'],['ed','Simulation','flow'],['history','History','summary']]],
-    ['Project',[['about','About Us','staff']]],
+    ['System',[]],
   ] as const
   const collapsed=live?!expanded:compact
   return <div className={'workspace'+(collapsed?' compact':'')+(drawer?' revealed':'')}>
@@ -262,7 +261,7 @@ function Workspace({path,session,logout,dark,toggleTheme}:{
       <nav aria-label="Clinic navigation">
         {menu.map(([title,items])=><div className="nav-cluster" key={title}>
           <span className="nav-group">{title}</span>
-          {items.map(([key,label,icon])=><a key={key} href={'#'+key} title={label} aria-label={label}
+          {items.map(([key,label,icon])=><a key={key} href={'#'+key} onClick={()=>{if(key==='overview'&&id===key)window.scrollTo(0,0)}} title={label} aria-label={label}
             aria-current={id===key||(key==='history'&&group?.[0]==='summary')?'page':undefined}>
             <Icon name={icon}/><span>{label}</span>{key==='ed'&&ed.status?.running&&<b className="run-dot" aria-label="Running"/>}
           </a>)}
@@ -276,6 +275,7 @@ function Workspace({path,session,logout,dark,toggleTheme}:{
         <a key={key} aria-current={id===key?'page':undefined} href={'#'+key}>{label}</a>)}</div>}
       </nav>
       {ed.status?.running&&!live&&<RunLink key={ed.status.runId} token={session.token} status={ed.status}/>}
+      <div className="sim-label" title="Simulation Environment"><span>Simulation Environment</span></div>
       <button className="mode-switch" onClick={toggleTheme} title={dark?'Light mode':'Dark mode'}>{dark?'☀':'☾'}<span>{dark?'Light mode':'Dark mode'}</span></button>
       <div className="account-box"><span>{session.displayName}<small>{ROLE_LABELS[session.role]}</small></span>
         <button title="Sign out" onClick={logout}>⇥<span>Sign out</span></button></div>
@@ -284,7 +284,7 @@ function Workspace({path,session,logout,dark,toggleTheme}:{
       <button className="mobile-menu" aria-label="Open navigation" onClick={toggle}>☰ Menu</button>
       <main className="content" tabIndex={-1}>
         {ed.offline&&<ReconnectBanner/>}
-        {path==='clinic'?<ClinicSetup token={session.token} running={!!ed.status?.running} manager={manager}/>: (path==='overview'||path==='department'||path==='how-ai')?<Discover key={path} page={path} running={!!ed.status?.running}/>:path==='about'?<About token={session.token}/>:!page?null:
+        {path==='clinic'?<ClinicSetup token={session.token} running={!!ed.status?.running} manager={manager}/>: (path==='overview'||path==='department'||path==='how-ai')?<><Discover key={path} page={path} running={!!ed.status?.running}/>{path==='overview'&&<Team token={session.token}/>}</>:!page?null:
         page[2]==='staff'&&!manager?<p>Only managers can edit staff accounts.</p>:<>
           {group?.[0]==='summary'?<><h1>History</h1><nav className="report-links" aria-label="Reports">
             {groups[1][2].map(([key,label])=><a key={key} href={'#'+key} aria-current={id===key?'page':undefined}>{label}</a>)}

@@ -17,7 +17,7 @@ export function Icon({ name }: { name: keyof typeof paths }) {
 }
 
 export function Brand() {
-  return <div className="brand"><img alt="" width="38" height="38" src="/clinic.svg" />ClinicFlow AI</div>
+  return <div className="brand"><img alt="" width="38" height="38" src="/clinic.svg" />EDIQ</div>
 }
 /** Illustrative time bands for the simulated day, independent of the viewer's timezone. */
 export function DayClock({ clock, running }: { clock: string; running: boolean }) {

@@ -1,31 +1,8 @@
+import ProjectFilm from './ProjectFilm'
 import { useState } from 'react'
 import { Icon } from './Design'
 
 const source='https://www.rambam.org.il/emergency_room/'
-const map='https://www.openstreetmap.org/?mlat=32.83338&mlon=34.98584#map=16/32.83338/34.98584'
-
-function Location(){
-  return <section className="case-location">
-    <div><span className="case-label">Case study · Northern Israel</span>
-      <h2>Rambam Health Care Campus</h2>
-      <p>In Haifa, Rambam’s emergency department serves the north around the clock. As a regional trauma center, it handles urgent arrivals alongside everyday visits.</p>
-      <a href={map} target="_blank" rel="noreferrer">Open location in OpenStreetMap ↗</a>
-    </div>
-    <a className="case-map" href={map} target="_blank" rel="noreferrer" aria-label="View Rambam in Haifa on OpenStreetMap">
-      <svg viewBox="0 0 480 210" role="img" aria-label="Illustrated location on the Haifa coastline">
-        <defs><pattern id="streets" width="55" height="38" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)"><rect width="55" height="38" fill="#254962"/><path d="M0 0h55v38H0zM24 0v38" stroke="#40637a" strokeWidth="2" fill="none"/></pattern></defs>
-        <rect width="480" height="210" fill="#105769"/>
-        <path d="M-5 168L45 128 124 105 174 76 215 90 247 121 290 142 380 172 480 172V220H-5Z" fill="url(#streets)" stroke="#7bc9ca" strokeWidth="3"/>
-        <path d="M0 199L121 145 205 128 302 167 380 192H480M165 210L240 139 280 178" fill="none" stroke="#7293a7" strokeWidth="5"/>
-        <circle cx="190" cy="94" r="17" fill="#67e8d3" opacity=".28" className="locator-ring"/>
-        <circle cx="190" cy="94" r="7" fill="#55efd5" stroke="white" strokeWidth="3"/>
-        <g fill="white" fontWeight="700" fontSize="16"><text x="160" y="62">Rambam</text><text x="260" y="198">Haifa</text></g>
-        <g fill="#b5e7eb" fontSize="13"><text x="326" y="100">Haifa Bay</text><text x="15" y="24">Location sketch</text></g>
-      </svg>
-    </a>
-  </section>
-}
-
 const steps=[
   ['Reception','Register the visit','A patient arrives and the team opens a visit record. The simulation uses synthetic patient IDs.'],
   ['Triage','Who needs attention first?','Staff assess urgency. A patient with a more urgent problem can be seen before someone who arrived earlier.'],
@@ -72,32 +49,24 @@ function Walkthrough({agent=false}:{agent?:boolean}){
 }
 
 export default function Discover({page,running}:{page:string;running:boolean}){
+  if (page === 'overview') return <ProjectFilm/>
   const start=<a className="case-go" href="#ed"><Icon name="play"/>{running?'Return to simulation':'Set up simulation'}</a>
   return <div className="case-study">
-    {page==='overview'?<>
-      <section className="case-hero">
-        <span className="case-label">ClinicFlow AI · Braude College of Engineering</span>
-        <h1>Can AI shorten the wait for care?</h1>
-        <p>Follow a simulated emergency department through a busy day. See what the agent changes and compare patient outcomes with and without its help.</p>
-        <div><a href="#department" className="case-go">Explore the department →</a>{start}</div>
-      </section>
-      <Location/>
-      <a className="case-forward" href="#how-ai"><Icon name="ai"/> See how the AI responds to a growing queue →</a>
-    </>:page==='department'?<>
+    {page==='department'?<>
       <header><span className="case-label">Rambam Health Care Campus · Haifa</span><h1>Emergency Department</h1>
         <p>In Israel, the emergency department is often called the Malrad. Explore how patients move through it and where delays can occur.</p></header>
-      <div className="case-stats">{[['~95,000','Visits per year'],['64','Treatment beds'],['~70%','Discharged after initial care'],['24/7','Emergency care']].map(([n,t])=><div key={t}><strong>{n}</strong>{t}</div>)}</div>
+      <div className="case-stats">{[['~95,000','Patients per year'],['64','Treatment beds'],['~70%','Discharged after initial care'],['24/7','Emergency care']].map(([n,t])=><div key={t}><strong>{n}</strong>{t}</div>)}</div>
       <details><summary>Hospital staffing and source</summary><p>Rambam lists 20 physicians and 68 nurses in its staffing complement. These figures describe the department as a whole. They do not indicate how many people are on a shift or set the simulator’s capacity.</p>
       <a href={source} target="_blank" rel="noreferrer">Rambam’s department profile (Hebrew) ↗</a></details>
       <Walkthrough/>
       <div className="case-links"><a href="#how-ai">How AI Works →</a>{start}</div>
     </>:<>
-      <header><span className="case-label">ClinicFlow AI · Operations</span><h1>How AI Works</h1>
+      <header><span className="case-label">EDIQ · Operations</span><h1>How AI Works</h1>
         <p>The agent helps manage queues and staff. Clinical decisions stay with clinicians. Try a staffing decision below without making a paid AI call.</p></header>
       <Walkthrough agent/>
       <details><summary>How do we know if the agent helped?</summary><p>Enable AI during setup to compare the same simulated arrivals with and without the agent. Check average waiting time, completed visits, patients who left before care, and staff hours. Faster care may require more staffing, and some days may show no improvement.</p></details>
       <div className="case-links"><a href="#department">Explore the patient journey</a>{start}</div>
     </>}
-    <footer>Academic case study inspired by <a href={source} target="_blank" rel="noreferrer">Rambam’s Emergency Department</a>. All patients are synthetic. ClinicFlow AI is independent of Rambam. Hospital figures and the illustrated layout are for context only.</footer>
+    <footer>Academic case study inspired by <a href={source} target="_blank" rel="noreferrer">Rambam’s Emergency Department</a>. All patients are synthetic. EDIQ is independent of Rambam. Hospital figures and the illustrated layout are for context only.</footer>
   </div>
 }
