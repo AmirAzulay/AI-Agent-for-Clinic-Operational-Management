@@ -9,6 +9,7 @@ import './experience.css'
 import './clinicflow.css'
 import './shell.css'
 import './discover.css'
+import './ediq.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

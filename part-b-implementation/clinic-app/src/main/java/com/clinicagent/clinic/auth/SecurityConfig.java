@@ -38,7 +38,11 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/clinic.svg", "/favicon.ico",
-                                "/assets/*.js", "/assets/*.css", "/assets/*.woff2", "/reception.png").permitAll()
+                                "/assets/*.js", "/assets/*.css", "/assets/*.woff2", "/reception.png",
+                                "/ediq.mp4", "/ediq-en.mp4", "/ediq-cover.jpg", "/ediq-en.jpg",
+                                "/ediq-entry.mp4", "/ediq-entry.jpg").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/ediq.mp4", "/ediq-en.mp4", "/ediq-cover.jpg", "/ediq-en.jpg",
+                                "/ediq-entry.mp4", "/ediq-entry.jpg").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(staffConverter)));
         return http.build();
